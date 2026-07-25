@@ -8,6 +8,7 @@ import {
   ChevronDown,
   FolderOpen,
   Archive,
+  TrendingUp,
   Moon,
   Sun,
 } from "lucide-react";
@@ -123,6 +124,7 @@ const ControlBar = ({
   onOpenSettings,
   onOpenSavedGames,
   onOpenGameArchive,
+  onOpenWeaknessDashboard,
   opponent,
   onOpponentChange,
   difficulty,
@@ -199,6 +201,11 @@ const ControlBar = ({
       <Button variant="ghost" size="sm" onClick={onOpenGameArchive}>
         <Archive className="h-4 w-4" />
         Game Archive
+      </Button>
+
+      <Button variant="ghost" size="sm" onClick={onOpenWeaknessDashboard}>
+        <TrendingUp className="h-4 w-4" />
+        Weakness Dashboard
       </Button>
 
       {/* <Button variant="ghost" size="sm" onClick={onSetPosition}>

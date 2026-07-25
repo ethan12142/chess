@@ -38,7 +38,11 @@ const themeEmoji = {
 /**
  *
  */
-export default function PuzzleMode({ onClose, initialDifficulty = null }) {
+export default function PuzzleMode({
+  onClose,
+  initialDifficulty = null,
+  initialTheme = null,
+}) {
   const [quizEntries, setQuizEntries] = useState([]);
   const [catalogState, setCatalogState] = useState("loading");
   const [loadError, setLoadError] = useState("");
@@ -68,9 +72,12 @@ export default function PuzzleMode({ onClose, initialDifficulty = null }) {
         const data = await loadQuizCatalog();
         if (cancelled) return;
 
-        const filtered = initialDifficulty
+        let filtered = initialDifficulty
           ? data.items.filter((entry) => entry.difficulty === initialDifficulty)
           : data.items;
+        if (initialTheme) {
+          filtered = filtered.filter((entry) => entry.theme === initialTheme);
+        }
 
         setQuizEntries(shuffleQuizEntries(filtered));
         setPuzzleIndex(0);
@@ -90,7 +97,7 @@ export default function PuzzleMode({ onClose, initialDifficulty = null }) {
       cancelled = true;
       clearTimeout(engineTimeoutReference.current);
     };
-  }, [initialDifficulty]);
+  }, [initialDifficulty, initialTheme]);
 
   // ── Initialise / reset on puzzle change ──────────────────────────────────
   useEffect(() => {

@@ -17,6 +17,7 @@ import PuzzleMode from "@/components/puzzle-mode";
 import SavedGamesDialog from "@/components/saved-games-dialog";
 import SettingsDialog from "@/components/settings-dialog";
 import TrainingPanel from "@/components/training-panel";
+import WeaknessDashboardDialog from "@/components/weakness-dashboard-dialog";
 import useAiChat from "@/hooks/use-ai-chat";
 import { useChessClock, TIME_CONTROLS } from "@/hooks/use-chess-clock";
 import useDarkMode from "@/hooks/use-dark-mode";
@@ -132,6 +133,8 @@ const App = () => {
   const aiTimeoutReference = useRef(null);
   const [savedGamesOpen, setSavedGamesOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
+  const [weaknessDashboardOpen, setWeaknessDashboardOpen] = useState(false);
+  const [initialPuzzleTheme, setInitialPuzzleTheme] = useState(null);
   const autoSaveTimerReference = useRef(null);
   const [positionSetupOpen, setPositionSetupOpen] = useState(false);
 
@@ -942,6 +945,7 @@ const App = () => {
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSavedGames={() => setSavedGamesOpen(true)}
         onOpenGameArchive={() => setArchiveOpen(true)}
+        onOpenWeaknessDashboard={() => setWeaknessDashboardOpen(true)}
         opponent={opponent}
         onOpponentChange={setOpponent}
         difficulty={difficulty}
@@ -1088,7 +1092,25 @@ const App = () => {
         }}
       />
 
-      {puzzleOpen && <PuzzleMode onClose={() => setPuzzleOpen(false)} />}
+      <WeaknessDashboardDialog
+        open={weaknessDashboardOpen}
+        onClose={() => setWeaknessDashboardOpen(false)}
+        onPracticeTheme={(theme) => {
+          setInitialPuzzleTheme(theme);
+          setWeaknessDashboardOpen(false);
+          setPuzzleOpen(true);
+        }}
+      />
+
+      {puzzleOpen && (
+        <PuzzleMode
+          onClose={() => {
+            setPuzzleOpen(false);
+            setInitialPuzzleTheme(null);
+          }}
+          initialTheme={initialPuzzleTheme}
+        />
+      )}
       {openingDrillOpen && (
         <OpeningDrillMode onClose={() => setOpeningDrillOpen(false)} />
       )}
