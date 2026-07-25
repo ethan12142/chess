@@ -10,7 +10,7 @@
 
 import { Chess } from "chess.js";
 
-import { findHangingPieces, PIECE_NAMES } from "./intelligence";
+import { findHangingPieces, PIECE_NAMES, PIECE_NAMES_ZH } from "./intelligence";
 import { classifyLineMotifs } from "./position-coach";
 
 // Pieces of `entry.side` that became hanging as a direct result of this
@@ -31,9 +31,10 @@ const walkedIntoCategories = (entry) => {
   const categories = [];
 
   if (entry.resultIsMate && entry.resultMateIn > 0) {
+    const n = Math.abs(entry.resultMateIn);
     categories.push({
       id: "walked-into-mate",
-      label: `Walked into a forced mate in ${Math.abs(entry.resultMateIn)}`,
+      label: `走進了 ${n} 步內必輸的將殺（Walked into a forced mate in ${n}）`,
       severity: 100,
     });
   }
@@ -43,7 +44,7 @@ const walkedIntoCategories = (entry) => {
     const top = hanging[0];
     categories.push({
       id: "hanging-piece",
-      label: `Left the ${PIECE_NAMES[top.piece]} on ${top.square} hanging`,
+      label: `讓${PIECE_NAMES_ZH[top.piece]}在 ${top.square} 被白吃（Left the ${PIECE_NAMES[top.piece]} on ${top.square} hanging）`,
       severity: 80 + top.value,
     });
   }
@@ -52,21 +53,21 @@ const walkedIntoCategories = (entry) => {
   if (motifs.some((m) => m.startsWith("forks"))) {
     categories.push({
       id: "walked-into-fork",
-      label: "Walked into a fork",
+      label: "走進了對方的抓叉（Walked into a fork）",
       severity: 90,
     });
   }
   if (motifs.includes("creates a skewer")) {
     categories.push({
       id: "walked-into-skewer",
-      label: "Walked into a skewer",
+      label: "走進了串子（Walked into a skewer）",
       severity: 70,
     });
   }
   if (motifs.includes("creates a pin")) {
     categories.push({
       id: "walked-into-pin",
-      label: "Walked into a pin",
+      label: "走進了牽制（Walked into a pin）",
       severity: 60,
     });
   }
@@ -78,10 +79,11 @@ const walkedIntoCategories = (entry) => {
 // engine's best line there (what the mover could have played instead).
 const missedCategories = (entry) => {
   if (entry.bestIsMate && entry.bestMateIn > 0) {
+    const n = Math.abs(entry.bestMateIn);
     return [
       {
         id: "missed-mate",
-        label: `Missed a forced mate in ${Math.abs(entry.bestMateIn)}`,
+        label: `錯過了 ${n} 步內的必勝將殺（Missed a forced mate in ${n}）`,
         severity: 100,
       },
     ];
@@ -94,7 +96,7 @@ const missedCategories = (entry) => {
   if (motifs.some((m) => m.startsWith("forks"))) {
     categories.push({
       id: "missed-fork",
-      label: "Missed a fork",
+      label: "錯過了抓叉的機會（Missed a fork）",
       severity: 55,
     });
     tacticalMotifFound = true;
@@ -102,19 +104,23 @@ const missedCategories = (entry) => {
   if (motifs.includes("creates a skewer")) {
     categories.push({
       id: "missed-skewer",
-      label: "Missed a skewer",
+      label: "錯過了串子的機會（Missed a skewer）",
       severity: 45,
     });
     tacticalMotifFound = true;
   }
   if (motifs.includes("creates a pin")) {
-    categories.push({ id: "missed-pin", label: "Missed a pin", severity: 40 });
+    categories.push({
+      id: "missed-pin",
+      label: "錯過了牽制的機會（Missed a pin）",
+      severity: 40,
+    });
     tacticalMotifFound = true;
   }
   if (!tacticalMotifFound && motifs.some((m) => m.startsWith("captures the"))) {
     categories.push({
       id: "missed-material",
-      label: "Missed a chance to win material",
+      label: "錯過了吃子得分的機會（Missed a chance to win material）",
       severity: 35,
     });
   }
@@ -136,7 +142,7 @@ export const categorizeMistake = (entry) => {
   if (categories.length === 0) {
     categories.push({
       id: "unclassified",
-      label: `${entry.quality} — no specific tactic detected`,
+      label: `${entry.quality} — 沒有偵測到明確的戰術模式（no specific tactic detected）`,
       severity: 10,
     });
   }

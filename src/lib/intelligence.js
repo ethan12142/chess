@@ -582,6 +582,16 @@ export const PIECE_NAMES = {
   k: "King",
 };
 
+/** Chinese piece names, for bilingual coaching text (no translation API needed). */
+export const PIECE_NAMES_ZH = {
+  p: "兵",
+  n: "馬",
+  b: "象",
+  r: "車",
+  q: "后",
+  k: "王",
+};
+
 // ──────────────────────────────────────────────────────────────────────────────
 
 // ─── Pin / Skewer detection ───────────────────────────────────────────────────

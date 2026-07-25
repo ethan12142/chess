@@ -179,19 +179,25 @@ export const buildParentWeeklySummary = (archivedGames, username) => {
   const bullets = [];
   bullets.push(
     thisWeek.length > 0
-      ? `這星期下了 ${thisWeek.length} 局。`
-      : "這星期還沒有下棋紀錄。",
+      ? `這星期下了 ${thisWeek.length} 局。（${thisWeek.length} games played this week.）`
+      : "這星期還沒有下棋紀錄。（No games played this week yet.）",
   );
 
   const thisAvg = avg(thisWeek);
   const lastAvg = avg(lastWeek);
   if (thisAvg !== null && lastAvg !== null) {
     const delta = thisAvg - lastAvg;
-    const trend =
+    const trendZh =
       delta > 3 ? "進步中 📈" : delta < -3 ? "下滑，可以多留意 📉" : "維持穩定";
-    bullets.push(`平均正確率 ${thisAvg}%（上星期 ${lastAvg}%）— ${trend}`);
+    const trendEn =
+      delta > 3 ? "improving 📈" : delta < -3 ? "declining 📉" : "stable";
+    bullets.push(
+      `平均正確率 ${thisAvg}%（上星期 ${lastAvg}%）— ${trendZh}（Average accuracy ${thisAvg}% vs. ${lastAvg}% last week — ${trendEn}）`,
+    );
   } else if (thisAvg !== null) {
-    bullets.push(`這星期平均正確率 ${thisAvg}%。`);
+    bullets.push(
+      `這星期平均正確率 ${thisAvg}%。（This week's average accuracy: ${thisAvg}%.）`,
+    );
   }
 
   const topCategories = aggregateMistakeCategories(archivedGames, username, {
@@ -203,10 +209,14 @@ export const buildParentWeeklySummary = (archivedGames, username) => {
     );
     const focus = buildDailyFocus(topCategories);
     if (focus?.puzzleTheme) {
-      bullets.push(`建議：找時間做幾題「${focus.label}」相關的戰術題。`);
+      bullets.push(
+        `建議：找時間做幾題「${focus.label}」相關的戰術題。（Suggestion: spend some time on puzzles related to this theme.）`,
+      );
     }
   } else if (thisWeek.length > 0) {
-    bullets.push("這星期沒有明顯重複的錯誤，狀態不錯！");
+    bullets.push(
+      "這星期沒有明顯重複的錯誤，狀態不錯！（No clear recurring mistakes this week — nice!）",
+    );
   }
 
   return bullets;

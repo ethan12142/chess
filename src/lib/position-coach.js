@@ -17,12 +17,14 @@ import {
   findHangingPieces,
   isSquareAttackedBy,
   PIECE_NAMES,
+  PIECE_NAMES_ZH,
 } from "./intelligence";
 
 const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
 const otherColor = (color) => (color === "w" ? "b" : "w");
 const colorName = (color) => (color === "w" ? "White" : "Black");
+const colorNameZh = (color) => (color === "w" ? "白方" : "黑方");
 const sqName = (r, c) => `${String.fromCharCode(97 + c)}${8 - r}`;
 const fileLetter = (c) => String.fromCharCode(97 + c);
 
@@ -223,11 +225,14 @@ export const analyzePosition = (fen) => {
 // ─── Turn the static report into coaching bullets ─────────────────────────────
 
 const describeMaterial = (material) => {
-  if (material.diff === 0) return "Material is even.";
+  if (material.diff === 0) return "雙方子力相等。（Material is even.）";
   const leader = material.diff > 0 ? "White" : "Black";
+  const leaderZh = material.diff > 0 ? "白方" : "黑方";
   const amount = Math.abs(material.diff);
-  return `${leader} is up ${amount} point${amount === 1 ? "" : "s"} of material.`;
+  return `${leaderZh}多 ${amount} 分子力。（${leader} is up ${amount} point${amount === 1 ? "" : "s"} of material.）`;
 };
+
+const KING_RATING_ZH = { exposed: "很暴露", shaky: "不太穩" };
 
 const describeKingSafety = (king) => {
   const notes = [];
@@ -235,12 +240,18 @@ const describeKingSafety = (king) => {
     const k = king[color];
     if (!k) continue;
     if (k.rating === "exposed") {
-      notes.push(`${colorName(color)}'s king on ${k.square} is exposed.`);
+      notes.push(
+        `${colorNameZh(color)}的王在 ${k.square} ${KING_RATING_ZH.exposed}。（${colorName(color)}'s king on ${k.square} is exposed.）`,
+      );
     } else if (k.rating === "shaky") {
-      notes.push(`${colorName(color)}'s king on ${k.square} could be safer.`);
+      notes.push(
+        `${colorNameZh(color)}的王在 ${k.square} ${KING_RATING_ZH.shaky}。（${colorName(color)}'s king on ${k.square} could be safer.）`,
+      );
     }
   }
-  return notes.length ? notes.join(" ") : "Both kings are reasonably safe.";
+  return notes.length
+    ? notes.join(" ")
+    : "雙方的王都算安全。（Both kings are reasonably safe.）";
 };
 
 const describePawnStructure = (pawnStructure) => {
@@ -249,43 +260,49 @@ const describePawnStructure = (pawnStructure) => {
     const ps = pawnStructure[color];
     if (ps.isolated.length) {
       notes.push(
-        `${colorName(color)} has an isolated pawn on ${ps.isolated[0]}`,
+        `${colorNameZh(color)}在 ${ps.isolated[0]} 有一個孤兵（${colorName(color)} has an isolated pawn on ${ps.isolated[0]}）`,
       );
     }
     if (ps.passed.length) {
-      notes.push(`${colorName(color)} has a passed pawn on ${ps.passed[0]}`);
+      notes.push(
+        `${colorNameZh(color)}在 ${ps.passed[0]} 有一個通路兵（${colorName(color)} has a passed pawn on ${ps.passed[0]}）`,
+      );
     }
   }
-  return notes.length ? `${notes.join("; ")}.` : null;
+  return notes.length ? `${notes.join("；")}。` : null;
 };
 
 const targetsFromWeaknesses = (report, victimColor, into) => {
+  const cName = colorName(victimColor);
+  const cNameZh = colorNameZh(victimColor);
+
   for (const h of report.hanging[victimColor]) {
     into.push(
-      `The ${colorName(victimColor)} ${PIECE_NAMES[h.piece]} on ${h.square} is undefended — worth ${h.value} point${h.value === 1 ? "" : "s"} if you can win it.`,
+      `${cNameZh}的${PIECE_NAMES_ZH[h.piece]}在 ${h.square} 沒有保護——吃到它可以贏得 ${h.value} 分。（The ${cName} ${PIECE_NAMES[h.piece]} on ${h.square} is undefended — worth ${h.value} point${h.value === 1 ? "" : "s"} if you can win it.）`,
     );
   }
   for (const p of report.pins[victimColor]) {
     const isAbsolute = p.pinnedAgainst === "k";
     into.push(
-      `The ${colorName(victimColor)} ${PIECE_NAMES[p.pinnedPiece]} on ${p.pinnedSquare} is pinned${isAbsolute ? " to the king" : ""} — add another attacker to win it.`,
+      `${cNameZh}的${PIECE_NAMES_ZH[p.pinnedPiece]}在 ${p.pinnedSquare} 被牽制${isAbsolute ? "（牽制到王）" : ""}——再加一個攻擊者就能贏得它。（The ${cName} ${PIECE_NAMES[p.pinnedPiece]} on ${p.pinnedSquare} is pinned${isAbsolute ? " to the king" : ""} — add another attacker to win it.）`,
     );
   }
   for (const s of report.skewers[victimColor]) {
     into.push(
-      `The ${colorName(victimColor)} ${PIECE_NAMES[s.skeweredPiece]} on ${s.skeweredSquare} is skewered — it must move, exposing the ${PIECE_NAMES[s.collateralPiece]} behind it.`,
+      `${cNameZh}的${PIECE_NAMES_ZH[s.skeweredPiece]}在 ${s.skeweredSquare} 被串——它必須移動，會讓後面的${PIECE_NAMES_ZH[s.collateralPiece]}暴露出來。（The ${cName} ${PIECE_NAMES[s.skeweredPiece]} on ${s.skeweredSquare} is skewered — it must move, exposing the ${PIECE_NAMES[s.collateralPiece]} behind it.）`,
     );
   }
   const kingInfo = report.king[victimColor];
   if (kingInfo && kingInfo.rating !== "solid") {
+    const ratingZh = KING_RATING_ZH[kingInfo.rating] || kingInfo.rating;
     into.push(
-      `The ${colorName(victimColor)} king on ${kingInfo.square} looks ${kingInfo.rating}${kingInfo.openFile ? ` (open ${kingInfo.square[0]}-file)` : ""} — look for ways to open lines toward it.`,
+      `${cNameZh}的王在 ${kingInfo.square} 看起來${ratingZh}${kingInfo.openFile ? `（${kingInfo.square[0]} 線是開放的）` : ""}——找機會打開通往它的線路。（The ${cName} king on ${kingInfo.square} looks ${kingInfo.rating}${kingInfo.openFile ? ` (open ${kingInfo.square[0]}-file)` : ""} — look for ways to open lines toward it.）`,
     );
   }
   const ps = report.pawnStructure[victimColor];
   if (ps.isolated.length) {
     into.push(
-      `${colorName(victimColor)} has an isolated pawn on ${ps.isolated[0]} — a long-term target to blockade and win.`,
+      `${cNameZh}在 ${ps.isolated[0]} 有一個孤兵——長期目標，可以封鎖並贏得它。（${cName} has an isolated pawn on ${ps.isolated[0]} — a long-term target to blockade and win.）`,
     );
   }
 };

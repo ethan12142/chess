@@ -50,9 +50,9 @@ export const buildAnalysisMessage = (result, fen) => {
   const { lines, scoreCp, isMate, mateIn } = result;
   const isWhite = new Chess(fen).turn() === "w";
   const scoreString = fmtScore(scoreCp, isMate, mateIn, isWhite);
-  let out = `🔍 Position Analysis\n\nEvaluation: ${scoreString}\n`;
+  let out = `🔍 Position Analysis 局面分析\n\nEvaluation 評估: ${scoreString}\n`;
   if (lines.length > 0) {
-    out += `\nTop line${lines.length > 1 ? "s" : ""}:\n`;
+    out += `\nTop line${lines.length > 1 ? "s" : ""} 最佳線:\n`;
     const nums = ["①", "②", "③"];
     lines.slice(0, 3).forEach((l, index) => {
       const san = pvToSan(fen, l.pv);
@@ -71,10 +71,10 @@ export const buildAnalysisMessage = (result, fen) => {
 
   const { attackTargets, watchOutFor } = buildCoachInsights(fen);
   if (attackTargets.length > 0) {
-    out += `\n📌 Where to attack: ${attackTargets[0]}`;
+    out += `\n📌 Where to attack 該攻哪裡: ${attackTargets[0]}`;
   }
   if (watchOutFor.length > 0) {
-    out += `\n🛡 Watch out: ${watchOutFor[0]}`;
+    out += `\n🛡 Watch out 該注意: ${watchOutFor[0]}`;
   }
 
   return out.trim();

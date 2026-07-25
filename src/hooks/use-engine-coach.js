@@ -89,12 +89,14 @@ const buildGMMarkdownFromAI = (gmData, fen) => {
 
 const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
   const position = new Chess(fen);
-  const sideToMove = position.turn() === "w" ? "White" : "Black";
+  const isWhiteToMove = position.turn() === "w";
+  const sideToMove = isWhiteToMove ? "White" : "Black";
+  const sideToMoveZh = isWhiteToMove ? "白方" : "黑方";
   const overallEval = fmtScore(
     result.scoreCp,
     result.isMate,
     result.mateIn,
-    position.turn() === "w",
+    isWhiteToMove,
   );
   const lines = result.lines
     .slice(0, 3)
@@ -108,7 +110,10 @@ const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
       const motifs = classifyLineMotifs(fen, line.pv || []);
 
       return {
-        label: index === 0 ? "Best line" : `Alternative ${index}`,
+        label:
+          index === 0
+            ? "Best line 最佳線"
+            : `Alternative ${index} 替代線 ${index}`,
         moves: sanMoves,
         evalString,
         motifs,
@@ -119,65 +124,67 @@ const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
   const bestLine = lines[0];
   const bestMove = bestLine?.moves[0] || "No legal move";
   const moveHistoryText =
-    moveHistorySan.length > 0 ? moveHistorySan.join(" ") : "No moves yet";
+    moveHistorySan.length > 0
+      ? moveHistorySan.join(" ")
+      : "No moves yet 尚無走法";
   const bestLineText = bestLine
     ? bestLine.moves.join(" ")
-    : "No principal variation available.";
+    : "No principal variation available. 沒有可用的推薦線。";
   const runnerUp = lines[1];
   const comparison = runnerUp
-    ? `Compared with ${runnerUp.moves[0]}, Stockfish keeps a stronger evaluation in the main line.`
-    : `Stockfish's main line is ${bestLineText}.`;
+    ? `跟 ${runnerUp.moves[0]} 相比，Stockfish 認為主要線的評估更好。（Compared with ${runnerUp.moves[0]}, Stockfish keeps a stronger evaluation in the main line.）`
+    : `Stockfish 的主要線是 ${bestLineText}。（Stockfish's main line is ${bestLineText}.）`;
   const bestMoveMotifs = bestLine?.motifs || [];
   const bestMoveReason = bestMoveMotifs.length
-    ? `Play ${bestMove} — it ${bestMoveMotifs.join(" and ")}, leading to Stockfish's top continuation: ${bestLineText}.`
-    : `Play ${bestMove} because it leads to Stockfish's top continuation: ${bestLineText}.`;
+    ? `走 ${bestMove}——它${bestMoveMotifs.join("且")}，導向 Stockfish 的最佳延續：${bestLineText}。（Play ${bestMove} — it ${bestMoveMotifs.join(" and ")}, leading to Stockfish's top continuation: ${bestLineText}.）`
+    : `走 ${bestMove}，因為它導向 Stockfish 的最佳延續：${bestLineText}。（Play ${bestMove} because it leads to Stockfish's top continuation: ${bestLineText}.）`;
 
   const { assessment, attackTargets, watchOutFor } = buildCoachInsights(fen);
 
   return [
-    "# Think Like a GM",
-    `**Moves so far:** ${moveHistoryText}`,
+    "# Think Like a GM 像大師一樣思考",
+    `**Moves so far 目前走法：** ${moveHistoryText}`,
     `**FEN:** \`${fen}\``,
-    `**Side to move:** ${sideToMove}`,
-    `**Evaluation:** ${overallEval}`,
+    `**Side to move 該誰走：** ${sideToMove}（${sideToMoveZh}）`,
+    `**Evaluation 評估：** ${overallEval}`,
     "",
-    "## Position Assessment",
+    "## Position Assessment 局面評估",
     ...assessment.map((note) => `- ${note}`),
     "",
-    "## Where to Attack",
+    "## Where to Attack 該攻哪裡",
     ...(attackTargets.length
       ? attackTargets.map((note) => `- ${note}`)
       : [
-          "- No concrete weaknesses to target yet — focus on improving your worst-placed piece and building pressure.",
+          "- 目前沒有明確的弱點可以攻擊——先改善你最沒用的棋子，慢慢累積優勢。（No concrete weaknesses to target yet — focus on improving your worst-placed piece and building pressure.）",
         ]),
     "",
-    "## What to Watch For",
+    "## What to Watch For 該注意什麼",
     ...(watchOutFor.length
       ? watchOutFor.map((note) => `- ${note}`)
       : [
-          "- Nothing urgent right now — keep scanning for checks, captures, and threats after every opponent move.",
+          "- 目前沒有緊急狀況——每次對手走完都要檢查有沒有將軍、吃子、威脅。（Nothing urgent right now — keep scanning for checks, captures, and threats after every opponent move.）",
         ]),
     "",
-    "## Plan",
-    `Start by calculating forcing moves for ${sideToMove.toLowerCase()}, then compare them against the engine's top continuation before committing.`,
+    "## Plan 計畫",
+    `先計算${sideToMoveZh}的強制性走法，再跟引擎的最佳延續比較後再下決定。（Start by calculating forcing moves for ${sideToMove.toLowerCase()}, then compare them against the engine's top continuation before committing.）`,
     comparison,
     "",
-    "## Candidate Moves",
+    "## Candidate Moves 候選著法",
     ...lines.map((line) => {
-      const [firstMove = "No move"] = line.moves;
+      const [firstMove = "No move 沒有走法"] = line.moves;
       const motifSuffix = line.motifs.length
         ? ` — ${line.motifs.join(", ")}`
         : "";
       return `- **${firstMove}** (${line.label}, eval ${line.evalString}): ${line.moves.join(" ")}${motifSuffix}`;
     }),
     "",
-    `## Best Move: \`${bestMove}\``,
+    `## Best Move 最佳著法: \`${bestMove}\``,
     bestMoveReason,
     "",
-    "## Why",
-    `- It preserves the strongest engine evaluation in the position.`,
-    `- It gives a clear calculation path instead of drifting into a slower plan.`,
-    `- It is backed by the deepest principal variation currently available from the engine.`,
+    "## Why 為什麼",
+    `- 它在這個局面中維持了最強的引擎評估。（It preserves the strongest engine evaluation in the position.）`,
+    `- 它給了一條清楚的計算路徑，而不是走向一個慢吞吞的計畫。（It gives a clear calculation path instead of drifting into a slower plan.）`,
+    `- 它是由目前引擎能算到最深的推薦線支持的。（It is backed by the deepest principal variation currently available from the engine.）`,
   ].join("\n");
 };
 
