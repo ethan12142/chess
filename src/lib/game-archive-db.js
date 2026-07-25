@@ -1,7 +1,7 @@
 // ── IndexedDB service for imported/analyzed game archive ──────────────────────
 
 const DB_NAME = "chess-game-archive-db";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "archivedGames";
 
 const openDB = () =>
@@ -11,10 +11,16 @@ const openDB = () =>
     request.onsuccess = () => resolve(request.result);
     request.onupgradeneeded = (e) => {
       const database = e.target.result;
+      let store;
       if (!database.objectStoreNames.contains(STORE_NAME)) {
-        const store = database.createObjectStore(STORE_NAME, { keyPath: "id" });
+        store = database.createObjectStore(STORE_NAME, { keyPath: "id" });
         store.createIndex("createdAt", "createdAt", { unique: false });
         store.createIndex("pgnHash", "pgnHash", { unique: false });
+      } else {
+        store = e.target.transaction.objectStore(STORE_NAME);
+      }
+      if (!store.indexNames.contains("sourceId")) {
+        store.createIndex("sourceId", "sourceId", { unique: false });
       }
     };
   });
@@ -103,6 +109,10 @@ export const deleteArchivedGame = (id) => databaseDelete(id);
 /** Find archived games with the same move-sequence hash (duplicate detection). */
 export const findArchivedGamesByHash = (pgnHash) =>
   databaseGetAllByIndex("pgnHash", pgnHash);
+
+/** Find archived games with the same external source id (e.g. a Chess.com game URL). */
+export const findArchivedGamesBySourceId = (sourceId) =>
+  databaseGetAllByIndex("sourceId", sourceId);
 
 /**
  * Deterministic FNV-1a hash over a game's SAN move sequence — used for

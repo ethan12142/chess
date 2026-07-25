@@ -1,6 +1,7 @@
 import { X, Archive, Trash2, Clock, ChevronRight, Plus } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 
+import ChesscomImportDialog from "@/components/chesscom-import-dialog";
 import ImportGameDialog from "@/components/import-game-dialog";
 import { Button } from "@/components/ui/button";
 import useGameArchiveStore from "@/store/use-game-archive-store";
@@ -63,6 +64,7 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
     useGameArchiveStore();
   const [importOpen, setImportOpen] = useState(false);
   const [viewingGame, setViewingGame] = useState(null);
+  const [chesscomOpen, setChesscomOpen] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -89,6 +91,11 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
   const handleCloseImport = useCallback(() => {
     setImportOpen(false);
     setViewingGame(null);
+    fetchArchivedGames();
+  }, [fetchArchivedGames]);
+
+  const handleCloseChesscomImport = useCallback(() => {
+    setChesscomOpen(false);
     fetchArchivedGames();
   }, [fetchArchivedGames]);
 
@@ -124,6 +131,16 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
             >
               <Plus className="h-3.5 w-3.5" />
               Import New Game
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setChesscomOpen(true)}
+              className="w-full gap-1.5"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Import from Chess.com
             </Button>
 
             <section>
@@ -166,6 +183,11 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
         onClose={handleCloseImport}
         initialRecord={viewingGame}
         onLoadPosition={onLoadPosition}
+      />
+
+      <ChesscomImportDialog
+        open={chesscomOpen}
+        onClose={handleCloseChesscomImport}
       />
     </>
   );
