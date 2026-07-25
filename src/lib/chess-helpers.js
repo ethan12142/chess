@@ -1,5 +1,7 @@
 import { Chess } from "chess.js";
 
+import { buildCoachInsights, classifyLineMotifs } from "./position-coach";
+
 // ── PV: UCI moves → SAN list ──────────────────────────────────────────────────
 export const pvToSan = (fen, pvUci) => {
   try {
@@ -61,9 +63,20 @@ export const buildAnalysisMessage = (result, fen) => {
             ? `+${(l.scoreCp / 100).toFixed(1)}`
             : (l.scoreCp / 100).toFixed(1)
           : "";
-      out += `${nums[index]}  ${san.slice(0, 4).join(" ")}  ${sc}\n`;
+      const motifs = classifyLineMotifs(fen, l.pv || []);
+      const motifSuffix = motifs.length ? `  (${motifs.join(", ")})` : "";
+      out += `${nums[index]}  ${san.slice(0, 4).join(" ")}  ${sc}${motifSuffix}\n`;
     });
   }
+
+  const { attackTargets, watchOutFor } = buildCoachInsights(fen);
+  if (attackTargets.length > 0) {
+    out += `\n📌 Where to attack: ${attackTargets[0]}`;
+  }
+  if (watchOutFor.length > 0) {
+    out += `\n🛡 Watch out: ${watchOutFor[0]}`;
+  }
+
   return out.trim();
 };
 
@@ -128,26 +141,10 @@ const PIECE_NAMES = {
   k: "King",
 };
 
-const TACTICAL_TAGS = [
-  "Controls key square",
-  "Activates a piece",
-  "Creates multiple threats",
-  "Improves piece harmony",
-  "Gains space",
-  "Prepares a passed pawn",
-  "Threatens material",
-  "Removes a defender",
-  "Creates a pin",
-  "Forks two pieces",
-  "Opens a file",
-  "Strengthens king safety",
-  "Deflects a key defender",
-  "Centralises the knight",
-  "Seizes the initiative",
-];
+const capitalize = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 // ── Build best-move card ──────────────────────────────────────────────────────
-export const buildBestMoveCard = (result, fen, messageSeed = 0) => {
+export const buildBestMoveCard = (result, fen) => {
   const { bestMove, scoreCp, isMate, mateIn, pv } = result;
   if (!bestMove) return null;
   const isWhite = new Chess(fen).turn() === "w";
@@ -162,7 +159,8 @@ export const buildBestMoveCard = (result, fen, messageSeed = 0) => {
         : -scoreCp / 100
       : null;
   const evalString = fmtScore(scoreCp, isMate, mateIn, isWhite);
-  const tacticalTag = TACTICAL_TAGS[messageSeed % TACTICAL_TAGS.length];
+  const motifs = classifyLineMotifs(fen, [bestMove]);
+  const tacticalTag = motifs.length ? capitalize(motifs[0]) : null;
 
   return {
     type: "best-move-card",

@@ -442,23 +442,52 @@ export const buildMyMoveCard = (
 
 /**
  * Get squares attacked by a given piece at a given square.
- * Uses chess.js moves() in a temporary game.
+ *
+ * chess.js only generates moves for the side whose turn it currently is,
+ * so we force the FEN's side-to-move to the piece's own color before
+ * asking for its moves — otherwise attacks by the side NOT on move would
+ * always come back empty. (En passant is dropped in the process since a
+ * stale target square can otherwise fail FEN validation; this only misses
+ * the rare en-passant "attack" on a square, which doesn't matter for
+ * hanging-piece/fork/threat detection.)
  */
-const getAttackedSquares = (game, square) => {
+export const getAttackedSquares = (game, square) => {
   const piece = game.get(square);
   if (!piece) return [];
-  // Get all moves for this piece (including captures of own pieces hack)
-  const temporaryGame = new Chess(game.fen());
+  const fenParts = game.fen().split(" ");
+  fenParts[1] = piece.color;
+  fenParts[3] = "-";
+  let temporaryGame;
+  try {
+    temporaryGame = new Chess(fenParts.join(" "));
+  } catch {
+    return [];
+  }
   const moves = temporaryGame.moves({ square, verbose: true });
   return moves.map((m) => m.to);
 };
 
 /**
- * Check if a square is attacked by the given color.
+ * Check if a square is attacked/defended by the given color.
+ *
+ * chess.js's legal moves never include capturing your own piece, so when
+ * `square` holds one of attackerColor's own pieces (i.e. we're checking
+ * whether it's defended), we swap in a dummy enemy pawn first so a
+ * defender's "capture" of it shows up as a normal legal move.
  */
-const isSquareAttackedBy = (game, square, attackerColor) => {
-  // chess.js doesn't directly expose isAttacked; we check all pieces of attackerColor
-  const board = game.board();
+export const isSquareAttackedBy = (game, square, attackerColor) => {
+  const occupant = game.get(square);
+  let scanGame = game;
+  if (occupant && occupant.color === attackerColor && occupant.type !== "k") {
+    scanGame = new Chess(game.fen());
+    scanGame.remove(square);
+    scanGame.put(
+      { type: "p", color: attackerColor === "w" ? "b" : "w" },
+      square,
+    );
+  }
+
+  const board = scanGame.board();
   for (let r = 0; r < 8; r++) {
     for (let c = 0; c < 8; c++) {
       const sq = board[r][c];
@@ -466,7 +495,7 @@ const isSquareAttackedBy = (game, square, attackerColor) => {
       const file = String.fromCharCode(97 + c);
       const rank = 8 - r;
       const fromSq = `${file}${rank}`;
-      const attacked = getAttackedSquares(game, fromSq);
+      const attacked = getAttackedSquares(scanGame, fromSq);
       if (attacked.includes(square)) return true;
     }
   }
@@ -476,7 +505,7 @@ const isSquareAttackedBy = (game, square, attackerColor) => {
 /**
  * Find hanging pieces for the given color (pieces attacked and not adequately defended).
  */
-const findHangingPieces = (game, victimColor) => {
+export const findHangingPieces = (game, victimColor) => {
   const attacker = victimColor === "w" ? "b" : "w";
   const board = game.board();
   const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
@@ -511,7 +540,7 @@ const findHangingPieces = (game, victimColor) => {
  * Detect if opponent's last move created a fork (one piece attacks 2+ enemy pieces).
  * Returns the forking piece info if found.
  */
-const detectFork = (game, opponentColor, lastMoveTo) => {
+export const detectFork = (game, opponentColor, lastMoveTo) => {
   if (!lastMoveTo) return null;
   const victimColor = opponentColor === "w" ? "b" : "w";
   const PIECE_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
@@ -544,7 +573,7 @@ const detectFork = (game, opponentColor, lastMoveTo) => {
 /**
  * Piece names for display
  */
-const PIECE_NAMES = {
+export const PIECE_NAMES = {
   p: "Pawn",
   n: "Knight",
   b: "Bishop",
@@ -581,7 +610,7 @@ const PIN_VALUES = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 100 };
  *
  * Returns { pins: PinInfo[], skewers: SkewInfo[] }
  */
-const detectPinsAndSkewers = (game, opponentColor) => {
+export const detectPinsAndSkewers = (game, opponentColor) => {
   const playerColor = opponentColor === "w" ? "b" : "w";
   const board = game.board();
   const pins = [];

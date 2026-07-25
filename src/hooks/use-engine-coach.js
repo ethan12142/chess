@@ -12,6 +12,7 @@ import {
   pvToSan,
 } from "@/lib/chess-helpers";
 import { buildMyMoveCard, buildThreatCard } from "@/lib/intelligence";
+import { buildCoachInsights, classifyLineMotifs } from "@/lib/position-coach";
 import { getStockfishEngine } from "@/lib/stockfish";
 
 const toMoveBullet = (move) =>
@@ -104,11 +105,13 @@ const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
         : line.scoreCp !== null
           ? `${line.scoreCp >= 0 ? "+" : ""}${(line.scoreCp / 100).toFixed(2)}`
           : "?";
+      const motifs = classifyLineMotifs(fen, line.pv || []);
 
       return {
         label: index === 0 ? "Best line" : `Alternative ${index}`,
         moves: sanMoves,
         evalString,
+        motifs,
       };
     })
     .filter((line) => line.moves.length > 0);
@@ -124,6 +127,12 @@ const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
   const comparison = runnerUp
     ? `Compared with ${runnerUp.moves[0]}, Stockfish keeps a stronger evaluation in the main line.`
     : `Stockfish's main line is ${bestLineText}.`;
+  const bestMoveMotifs = bestLine?.motifs || [];
+  const bestMoveReason = bestMoveMotifs.length
+    ? `Play ${bestMove} — it ${bestMoveMotifs.join(" and ")}, leading to Stockfish's top continuation: ${bestLineText}.`
+    : `Play ${bestMove} because it leads to Stockfish's top continuation: ${bestLineText}.`;
+
+  const { assessment, attackTargets, watchOutFor } = buildCoachInsights(fen);
 
   return [
     "# Think Like a GM",
@@ -132,6 +141,23 @@ const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
     `**Side to move:** ${sideToMove}`,
     `**Evaluation:** ${overallEval}`,
     "",
+    "## Position Assessment",
+    ...assessment.map((note) => `- ${note}`),
+    "",
+    "## Where to Attack",
+    ...(attackTargets.length
+      ? attackTargets.map((note) => `- ${note}`)
+      : [
+          "- No concrete weaknesses to target yet — focus on improving your worst-placed piece and building pressure.",
+        ]),
+    "",
+    "## What to Watch For",
+    ...(watchOutFor.length
+      ? watchOutFor.map((note) => `- ${note}`)
+      : [
+          "- Nothing urgent right now — keep scanning for checks, captures, and threats after every opponent move.",
+        ]),
+    "",
     "## Plan",
     `Start by calculating forcing moves for ${sideToMove.toLowerCase()}, then compare them against the engine's top continuation before committing.`,
     comparison,
@@ -139,11 +165,14 @@ const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
     "## Candidate Moves",
     ...lines.map((line) => {
       const [firstMove = "No move"] = line.moves;
-      return `- **${firstMove}** (${line.label}, eval ${line.evalString}): ${line.moves.join(" ")}`;
+      const motifSuffix = line.motifs.length
+        ? ` — ${line.motifs.join(", ")}`
+        : "";
+      return `- **${firstMove}** (${line.label}, eval ${line.evalString}): ${line.moves.join(" ")}${motifSuffix}`;
     }),
     "",
     `## Best Move: \`${bestMove}\``,
-    `Play ${bestMove} because it leads to Stockfish's top continuation: ${bestLineText}.`,
+    bestMoveReason,
     "",
     "## Why",
     `- It preserves the strongest engine evaluation in the position.`,
@@ -303,8 +332,8 @@ const useEngineCoach = ({
       const fen = gameRef.current.fen();
       const result = await sf.analyze(fen, 15, 1);
       applyEvalScore(result, fen);
-      const seed = messageSeedReference.current++;
-      const card = buildBestMoveCard(result, fen, seed);
+      messageSeedReference.current++;
+      const card = buildBestMoveCard(result, fen);
       if (card) {
         setMessages((previous) => [
           ...previous,
