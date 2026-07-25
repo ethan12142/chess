@@ -226,6 +226,14 @@ export const analyzeFullGame = async (
       cpLost,
       bestSan,
       isError: quality.label === "Mistake" || quality.label === "Blunder",
+      // Raw engine lines, kept for rule-based mistake tagging (see mistake-tagger.js) —
+      // already computed above, no extra engine calls.
+      bestPv: preResult?.pv ?? [],
+      bestIsMate: preResult?.isMate ?? false,
+      bestMateIn: preResult?.mateIn ?? null,
+      refutationPv: postResult?.pv ?? [],
+      resultIsMate: postResult?.isMate ?? false,
+      resultMateIn: postResult?.mateIn ?? null,
     });
   }
 

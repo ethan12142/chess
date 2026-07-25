@@ -7,6 +7,7 @@ import {
   Cpu,
   ChevronDown,
   FolderOpen,
+  Archive,
   Moon,
   Sun,
 } from "lucide-react";
@@ -121,6 +122,7 @@ const ControlBar = ({
   onNewGame,
   onOpenSettings,
   onOpenSavedGames,
+  onOpenGameArchive,
   opponent,
   onOpponentChange,
   difficulty,
@@ -192,6 +194,11 @@ const ControlBar = ({
       <Button variant="ghost" size="sm" onClick={onOpenSavedGames}>
         <FolderOpen className="h-4 w-4" />
         Save / Load
+      </Button>
+
+      <Button variant="ghost" size="sm" onClick={onOpenGameArchive}>
+        <Archive className="h-4 w-4" />
+        Game Archive
       </Button>
 
       {/* <Button variant="ghost" size="sm" onClick={onSetPosition}>

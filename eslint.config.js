@@ -35,6 +35,7 @@ export default [
         document: "readonly",
         FormData: "readonly",
         File: "readonly",
+        FileReader: "readonly",
         setTimeout: "readonly",
         clearTimeout: "readonly",
         setInterval: "readonly",

@@ -7,6 +7,7 @@ import BoardPanel, { playSound } from "@/components/board-panel";
 import ChatPanel from "@/components/chat-panel";
 import ControlBar from "@/components/control-bar";
 import EndgameMode from "@/components/endgame-mode";
+import GameArchiveDialog from "@/components/game-archive-dialog";
 import GameReportDialog from "@/components/game-report-dialog";
 import MoveHistorySidebar from "@/components/move-history-sidebar";
 import OpeningDrillMode from "@/components/opening-drill-mode";
@@ -130,6 +131,7 @@ const App = () => {
 
   const aiTimeoutReference = useRef(null);
   const [savedGamesOpen, setSavedGamesOpen] = useState(false);
+  const [archiveOpen, setArchiveOpen] = useState(false);
   const autoSaveTimerReference = useRef(null);
   const [positionSetupOpen, setPositionSetupOpen] = useState(false);
 
@@ -939,6 +941,7 @@ const App = () => {
         onNewGame={handleNewGame}
         onOpenSettings={() => setSettingsOpen(true)}
         onOpenSavedGames={() => setSavedGamesOpen(true)}
+        onOpenGameArchive={() => setArchiveOpen(true)}
         opponent={opponent}
         onOpponentChange={setOpponent}
         difficulty={difficulty}
@@ -1074,6 +1077,15 @@ const App = () => {
         onClose={() => setSavedGamesOpen(false)}
         onLoadGame={handleLoadGame}
         currentGameSnapshot={getCurrentSnapshot()}
+      />
+
+      <GameArchiveDialog
+        open={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        onLoadPosition={(pos) => {
+          handleLoadPosition(pos);
+          setArchiveOpen(false);
+        }}
       />
 
       {puzzleOpen && <PuzzleMode onClose={() => setPuzzleOpen(false)} />}
