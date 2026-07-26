@@ -317,7 +317,7 @@ const MyMoveCard = ({ card }) => {
 /**
  *
  */
-const BestMoveCard = ({ card }) => {
+const BestMoveCard = ({ card, showEngineLines = true }) => {
   const eColor = evalColor(card.wScore);
 
   return (
@@ -351,7 +351,7 @@ const BestMoveCard = ({ card }) => {
       </div>
 
       {/* Continuation line */}
-      {card.line.length > 1 && (
+      {showEngineLines && card.line.length > 1 && (
         <div className="space-y-1 pt-1 border-t border-white/10">
           <p className="text-[10px] text-muted-foreground uppercase tracking-wide">
             Best continuation
@@ -972,7 +972,12 @@ const GlossaryDialog = ({ open, onClose }) => {
 /**
  *
  */
-const MessageBubble = ({ msg, onAskAI, onLearnWithAI }) => {
+const MessageBubble = ({
+  msg,
+  onAskAI,
+  onLearnWithAI,
+  showEngineLines = true,
+}) => {
   // Special structured cards
   if (msg.type === "my-move-analysis" && typeof msg.content === "object") {
     return (
@@ -994,7 +999,7 @@ const MessageBubble = ({ msg, onAskAI, onLearnWithAI }) => {
           <Cpu className="h-3.5 w-3.5 text-cyan-400" />
         </div>
         <div className="flex-1 min-w-0">
-          <BestMoveCard card={msg.content} />
+          <BestMoveCard card={msg.content} showEngineLines={showEngineLines} />
         </div>
       </div>
     );
@@ -1110,6 +1115,7 @@ const ChatPanel = ({
   onAskAI,
   onLearnWithAI,
   tokenStats,
+  showEngineLines = true,
 }) => {
   const [input, setInput] = useState("");
   const messagesEndReference = useRef(null);
@@ -1260,6 +1266,7 @@ const ChatPanel = ({
             msg={message}
             onAskAI={onAskAI}
             onLearnWithAI={onLearnWithAI}
+            showEngineLines={showEngineLines}
           />
         ))}
 

@@ -36,6 +36,24 @@ import {
 // ── Local helpers ─────────────────────────────────────────────────────────────
 const getApiKey = () => localStorage.getItem("chess-coach-api-key") || "";
 
+// Board-display visibility settings (Eval Bar / Engine Lines / Suggestion
+// Arrow / Move Feedback) — live-apply toggles, default on, persisted to
+// localStorage. Kept as real React state (unlike the API-key/ELO settings,
+// which are read on demand) since these must take visual effect immediately.
+const useVisibilitySetting = (key) => {
+  const [value, setValue] = useState(
+    () => localStorage.getItem(key) !== "false",
+  );
+  const set = useCallback(
+    (next) => {
+      setValue(next);
+      localStorage.setItem(key, String(next));
+    },
+    [key],
+  );
+  return [value, set];
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 const App = () => {
   const gameReference = useRef(new Chess());
@@ -55,6 +73,35 @@ const App = () => {
   const [lastMoveSquares, setLastMoveSquares] = useState(null);
   const [evalScore, setEvalScore] = useState(null);
   const [boardOrientation, setBoardOrientation] = useState("white");
+
+  // ── Board display visibility toggles ────────────────────────────────────
+  const [showEvalBar, setShowEvalBar] = useVisibilitySetting(
+    "chess-coach-show-eval-bar",
+  );
+  const [showEngineLines, setShowEngineLines] = useVisibilitySetting(
+    "chess-coach-show-engine-lines",
+  );
+  const [showSuggestionArrow, setShowSuggestionArrow] = useVisibilitySetting(
+    "chess-coach-show-suggestion-arrow",
+  );
+  const [showMoveFeedback, setShowMoveFeedback] = useVisibilitySetting(
+    "chess-coach-show-move-feedback",
+  );
+  const allDisplayOn =
+    showEvalBar && showEngineLines && showSuggestionArrow && showMoveFeedback;
+  const toggleAllDisplay = useCallback(() => {
+    const next = !allDisplayOn;
+    setShowEvalBar(next);
+    setShowEngineLines(next);
+    setShowSuggestionArrow(next);
+    setShowMoveFeedback(next);
+  }, [
+    allDisplayOn,
+    setShowEvalBar,
+    setShowEngineLines,
+    setShowSuggestionArrow,
+    setShowMoveFeedback,
+  ]);
 
   const [opponent, setOpponent] = useState("engine");
   const [difficulty, setDifficulty] = useState("medium");
@@ -124,7 +171,9 @@ const App = () => {
 
   const displayBoardArrows = trainingBoard.isTrainingActive
     ? trainingBoard.arrows
-    : bestMoveArrows;
+    : showSuggestionArrow
+      ? bestMoveArrows
+      : [];
 
   const displayBoardLastMove = trainingBoard.isTrainingActive
     ? null
@@ -212,6 +261,8 @@ const App = () => {
     setAnalysisProgress,
     setGameReport,
     setGameReportOpen,
+    showMoveFeedback,
+    showEngineLines,
   });
 
   // ── AI board action callbacks (used by Google Gemini agent) ─────────────
@@ -971,6 +1022,8 @@ const App = () => {
             moveHistory={moveHistory}
             evalScore={evalScore}
             moveQuality={moveQuality}
+            showEvalBar={showEvalBar}
+            showMoveFeedback={showMoveFeedback}
             viewIndex={viewIndex}
             onJumpToMove={handleJumpToMove}
             onExitReview={handleExitReview}
@@ -1046,13 +1099,27 @@ const App = () => {
               onAskAI={handleAskAI}
               onLearnWithAI={handleLearnWithAI}
               tokenStats={tokenStats}
+              showEngineLines={showEngineLines}
             />
           )}
         </div>
       </div>
 
       {/* Dialogs & Overlays */}
-      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        showEvalBar={showEvalBar}
+        onShowEvalBarChange={setShowEvalBar}
+        showEngineLines={showEngineLines}
+        onShowEngineLinesChange={setShowEngineLines}
+        showSuggestionArrow={showSuggestionArrow}
+        onShowSuggestionArrowChange={setShowSuggestionArrow}
+        showMoveFeedback={showMoveFeedback}
+        onShowMoveFeedbackChange={setShowMoveFeedback}
+        allDisplayOn={allDisplayOn}
+        onToggleAllDisplay={toggleAllDisplay}
+      />
 
       <GameReportDialog
         open={gameReportOpen}

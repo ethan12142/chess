@@ -10,7 +10,21 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { GEMINI_MODELS } from "@/lib/google-ai";
+
+// ── Board Display toggle row (applies immediately, no Save button) ─────────
+const DisplayToggleRow = ({ label, description, checked, onCheckedChange }) => (
+  <div className="flex items-center justify-between gap-3 py-1.5">
+    <div>
+      <p className="text-sm">{label}</p>
+      {description && (
+        <p className="text-xs text-muted-foreground">{description}</p>
+      )}
+    </div>
+    <Switch checked={checked} onCheckedChange={onCheckedChange} />
+  </div>
+);
 
 const OPENAI_MODELS = [
   { id: "gpt-4o-mini", label: "GPT-4o Mini" },
@@ -22,7 +36,20 @@ const OPENAI_MODELS = [
 /**
  *
  */
-const SettingsDialog = ({ open, onOpenChange }) => {
+const SettingsDialog = ({
+  open,
+  onOpenChange,
+  showEvalBar,
+  onShowEvalBarChange,
+  showEngineLines,
+  onShowEngineLinesChange,
+  showSuggestionArrow,
+  onShowSuggestionArrowChange,
+  showMoveFeedback,
+  onShowMoveFeedbackChange,
+  allDisplayOn,
+  onToggleAllDisplay,
+}) => {
   const [provider, setProvider] = useState("google");
   const [googleApiKey, setGoogleApiKey] = useState("");
   const [googleModel, setGoogleModel] = useState("gemini-2.5-flash");
@@ -72,6 +99,41 @@ const SettingsDialog = ({ open, onOpenChange }) => {
         </DialogHeader>
 
         <div className="space-y-4">
+          {/* Board Display — applies immediately, independent of Save below */}
+          <div className="space-y-1 rounded-md border border-border p-3">
+            <div className="flex items-center justify-between pb-1 mb-1 border-b border-border">
+              <label className="text-sm font-medium">Board Display</label>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-xs"
+                onClick={onToggleAllDisplay}
+              >
+                {allDisplayOn ? "Hide All" : "Show All"}
+              </Button>
+            </div>
+            <DisplayToggleRow
+              label="Evaluation Bar"
+              checked={showEvalBar}
+              onCheckedChange={onShowEvalBarChange}
+            />
+            <DisplayToggleRow
+              label="Engine Lines"
+              checked={showEngineLines}
+              onCheckedChange={onShowEngineLinesChange}
+            />
+            <DisplayToggleRow
+              label="Suggestion Arrow"
+              checked={showSuggestionArrow}
+              onCheckedChange={onShowSuggestionArrowChange}
+            />
+            <DisplayToggleRow
+              label="Move Feedback"
+              checked={showMoveFeedback}
+              onCheckedChange={onShowMoveFeedbackChange}
+            />
+          </div>
+
           {/* ELO Rating */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Your ELO Rating</label>

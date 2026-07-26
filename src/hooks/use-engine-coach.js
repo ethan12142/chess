@@ -25,7 +25,7 @@ const toLineBullet = (line) => {
   return `- ${sequence}${suffix}${verdict}`;
 };
 
-const buildGMMarkdownFromAI = (gmData, fen) => {
+const buildGMMarkdownFromAI = (gmData, fen, showEngineLines = true) => {
   const sections = ["# Think Like a GM"];
 
   if (gmData.positionLabel) {
@@ -42,7 +42,7 @@ const buildGMMarkdownFromAI = (gmData, fen) => {
     );
   }
 
-  if (gmData.step2?.moves?.length) {
+  if (showEngineLines && gmData.step2?.moves?.length) {
     sections.push(
       "",
       `## ${gmData.step2.title || "Candidate Moves"}`,
@@ -50,7 +50,7 @@ const buildGMMarkdownFromAI = (gmData, fen) => {
     );
   }
 
-  if (gmData.step3?.lines?.length) {
+  if (showEngineLines && gmData.step3?.lines?.length) {
     sections.push(
       "",
       `## ${gmData.step3.title || "Calculation"}`,
@@ -87,7 +87,12 @@ const buildGMMarkdownFromAI = (gmData, fen) => {
   return sections.join("\n");
 };
 
-const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
+const buildGMMarkdownFromEngine = (
+  fen,
+  moveHistorySan,
+  result,
+  showEngineLines = true,
+) => {
   const position = new Chess(fen);
   const isWhiteToMove = position.turn() === "w";
   const sideToMove = isWhiteToMove ? "White" : "Black";
@@ -168,15 +173,19 @@ const buildGMMarkdownFromEngine = (fen, moveHistorySan, result) => {
     "## Plan 計畫",
     `先計算${sideToMoveZh}的強制性走法，再跟引擎的最佳延續比較後再下決定。（Start by calculating forcing moves for ${sideToMove.toLowerCase()}, then compare them against the engine's top continuation before committing.）`,
     comparison,
-    "",
-    "## Candidate Moves 候選著法",
-    ...lines.map((line) => {
-      const [firstMove = "No move 沒有走法"] = line.moves;
-      const motifSuffix = line.motifs.length
-        ? ` — ${line.motifs.join(", ")}`
-        : "";
-      return `- **${firstMove}** (${line.label}, eval ${line.evalString}): ${line.moves.join(" ")}${motifSuffix}`;
-    }),
+    ...(showEngineLines
+      ? [
+          "",
+          "## Candidate Moves 候選著法",
+          ...lines.map((line) => {
+            const [firstMove = "No move 沒有走法"] = line.moves;
+            const motifSuffix = line.motifs.length
+              ? ` — ${line.motifs.join(", ")}`
+              : "";
+            return `- **${firstMove}** (${line.label}, eval ${line.evalString}): ${line.moves.join(" ")}${motifSuffix}`;
+          }),
+        ]
+      : []),
     "",
     `## Best Move 最佳著法: \`${bestMove}\``,
     bestMoveReason,
@@ -205,6 +214,8 @@ const useEngineCoach = ({
   setAnalysisProgress,
   setGameReport,
   setGameReportOpen,
+  showMoveFeedback = true,
+  showEngineLines = true,
 }) => {
   const messageSeedReference = useRef(0);
   const isAnalyzingReference = useRef(false);
@@ -251,6 +262,7 @@ const useEngineCoach = ({
         const preResult = await sf.analyze(preFen, 14, 1);
         const postResult = await sf.analyze(postFen, 10, 1);
         applyEvalScore(postResult, postFen);
+        if (!showMoveFeedback) return;
         const card = buildMyMoveCard(
           preFen,
           moveSan,
@@ -267,12 +279,13 @@ const useEngineCoach = ({
         updateEvalBar(postFen);
       }
     },
-    [applyEvalScore, updateEvalBar, setMessages],
+    [applyEvalScore, updateEvalBar, setMessages, showMoveFeedback],
   );
 
   // ── Intelligence: detect threats after opponent's move ────────────────
   const runThreatDetection = useCallback(
     (game, opponentColor, lastMoveTo, moveSan, moveHistorySans) => {
+      if (!showMoveFeedback) return;
       const seed = messageSeedReference.current++;
       try {
         const card = buildThreatCard(
@@ -293,7 +306,7 @@ const useEngineCoach = ({
         /* silent */
       }
     },
-    [setMessages],
+    [setMessages, showMoveFeedback],
   );
 
   // ── Manual: Analyze position ─────────────────────────────────────────
@@ -308,7 +321,7 @@ const useEngineCoach = ({
       const fen = gameRef.current.fen();
       const result = await sf.analyze(fen, 18, 3);
       applyEvalScore(result, fen);
-      const content = buildAnalysisMessage(result, fen);
+      const content = buildAnalysisMessage(result, fen, { showEngineLines });
       setMessages((previous) => [
         ...previous,
         { role: "assistant", content, type: "engine" },
@@ -325,7 +338,7 @@ const useEngineCoach = ({
     } finally {
       setIsLoading(false);
     }
-  }, [gameRef, applyEvalScore, setMessages, setIsLoading]);
+  }, [gameRef, applyEvalScore, setMessages, setIsLoading, showEngineLines]);
 
   // ── Manual: Best Move ────────────────────────────────────────────────
   const handleEngineBestMove = useCallback(async () => {
@@ -498,7 +511,12 @@ const useEngineCoach = ({
           10,
         );
 
-        let content = buildGMMarkdownFromEngine(fen, moveHistorySan, result);
+        let content = buildGMMarkdownFromEngine(
+          fen,
+          moveHistorySan,
+          result,
+          showEngineLines,
+        );
 
         if (apiKey) {
           try {
@@ -511,7 +529,7 @@ const useEngineCoach = ({
               model,
             });
 
-            content = buildGMMarkdownFromAI(gmData, fen);
+            content = buildGMMarkdownFromAI(gmData, fen, showEngineLines);
           } catch {
             // Fall back to engine-authored markdown if the AI formatter fails.
           }
@@ -536,7 +554,7 @@ const useEngineCoach = ({
         setIsLoading(false);
       }
     },
-    [gameRef, applyEvalScore, setMessages, setIsLoading],
+    [gameRef, applyEvalScore, setMessages, setIsLoading, showEngineLines],
   );
 
   return {

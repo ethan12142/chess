@@ -46,12 +46,16 @@ export const fmtScore = (scoreCp, isMate, mateIn, isWhiteToMove) => {
 };
 
 // ── Build multi-line analysis message ────────────────────────────────────────
-export const buildAnalysisMessage = (result, fen) => {
+export const buildAnalysisMessage = (
+  result,
+  fen,
+  { showEngineLines = true } = {},
+) => {
   const { lines, scoreCp, isMate, mateIn } = result;
   const isWhite = new Chess(fen).turn() === "w";
   const scoreString = fmtScore(scoreCp, isMate, mateIn, isWhite);
   let out = `🔍 Position Analysis 局面分析\n\nEvaluation 評估: ${scoreString}\n`;
-  if (lines.length > 0) {
+  if (showEngineLines && lines.length > 0) {
     out += `\nTop line${lines.length > 1 ? "s" : ""} 最佳線:\n`;
     const nums = ["①", "②", "③"];
     lines.slice(0, 3).forEach((l, index) => {

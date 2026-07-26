@@ -127,6 +127,8 @@ const MoveHistorySidebar = ({
   onUndo,
   onCopyPgn,
   moveQuality,
+  showEvalBar = true,
+  showMoveFeedback = true,
   game,
   viewIndex, // null = live, -1 = start, 0..n-1 = historical
   onJumpToMove,
@@ -211,7 +213,7 @@ const MoveHistorySidebar = ({
           Flip
         </Button>
 
-        {moveQuality && !isReviewMode && (
+        {showMoveFeedback && moveQuality && !isReviewMode && (
           <Badge
             variant={qualityVariantMap[moveQuality.toLowerCase()] || "default"}
             className="text-[10px]"
@@ -596,7 +598,7 @@ const MoveHistorySidebar = ({
       )}
 
       {/* Evaluation bar pinned at bottom */}
-      <EvalBar score={evalScore} />
+      {showEvalBar && <EvalBar score={evalScore} />}
     </div>
   );
 };
