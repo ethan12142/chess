@@ -333,19 +333,20 @@ export default function PuzzleMode({
         <div className="shrink-0 w-full md:w-105 flex items-center justify-center p-4 bg-black/20">
           <div className="w-full">
             <Chessboard
-              id="puzzle-board"
-              position={fen}
-              onPieceDrop={handleDrop}
-              boardOrientation={orientation}
-              arePiecesDraggable={status !== "solved" && status !== "revealed"}
-              customBoardStyle={{
-                borderRadius: "6px",
-                boxShadow: "0 4px 24px #0008",
-              }}
-              customDarkSquareStyle={{ backgroundColor: "#4a7c59" }}
-              customLightSquareStyle={{ backgroundColor: "#f0d9b5" }}
-              customSquareStyles={lastMoveStyle}
               options={{
+                id: "puzzle-board",
+                position: fen,
+                onPieceDrop: ({ sourceSquare, targetSquare }) =>
+                  handleDrop(sourceSquare, targetSquare),
+                boardOrientation: orientation,
+                allowDragging: status !== "solved" && status !== "revealed",
+                boardStyle: {
+                  borderRadius: "6px",
+                  boxShadow: "0 4px 24px #0008",
+                },
+                darkSquareStyle: { backgroundColor: "#4a7c59" },
+                lightSquareStyle: { backgroundColor: "#f0d9b5" },
+                squareStyles: lastMoveStyle,
                 showNotation: true,
                 arrows,
                 clearArrowsOnPositionChange: false,
