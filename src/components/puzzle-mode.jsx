@@ -61,6 +61,7 @@ export default function PuzzleMode({
   const [status, setStatus] = useState("idle"); // "idle"|"correct-step"|"wrong"|"solved"|"revealed"
   const [wrongMoves, setWrongMoves] = useState(0);
   const [hintUsed, setHintUsed] = useState(false);
+  const [showPlayedInfo, setShowPlayedInfo] = useState(false);
   const [arrows, setArrows] = useState([]);
   const [lastMoveSquares, setLastMoveSquares] = useState({});
   const engineTimeoutReference = useRef(null);
@@ -129,6 +130,7 @@ export default function PuzzleMode({
         setStatus("idle");
         setWrongMoves(0);
         setHintUsed(false);
+        setShowPlayedInfo(false);
         setArrows([]);
         setLastMoveSquares({});
       } catch (error) {
@@ -460,6 +462,43 @@ export default function PuzzleMode({
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
+              </div>
+            )}
+
+            {/* What actually happened in the real game (Tactics Notebook
+                quizzes only — playedSan is the blunder, never the answer,
+                so showing it can't spoil the puzzle). */}
+            {puzzle.playedSan && (
+              <div className="pt-1 border-t border-border/50">
+                <button
+                  onClick={() => setShowPlayedInfo((v) => !v)}
+                  className="text-[11px] text-primary hover:text-primary/80 transition-colors"
+                >
+                  {showPlayedInfo
+                    ? "隱藏原始走法 Hide what happened ▲"
+                    : "原本走了什麼？為什麼算錯？ What was played, and why was it wrong? ▼"}
+                </button>
+                {showPlayedInfo && (
+                  <p className="text-xs text-muted-foreground mt-1.5 leading-relaxed">
+                    在實際對局中走了{" "}
+                    <span className="font-mono text-foreground">
+                      {puzzle.playedSan}
+                    </span>
+                    ，讓對手能繼續{" "}
+                    <span className="font-mono text-foreground">
+                      {(puzzle.refutationSan || []).join(" ")}
+                    </span>
+                    。（In the actual game,{" "}
+                    <span className="font-mono text-foreground">
+                      {puzzle.playedSan}
+                    </span>{" "}
+                    was played, letting the opponent continue with{" "}
+                    <span className="font-mono text-foreground">
+                      {(puzzle.refutationSan || []).join(" ")}
+                    </span>
+                    .）
+                  </p>
+                )}
               </div>
             )}
           </div>

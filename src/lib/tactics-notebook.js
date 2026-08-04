@@ -7,6 +7,7 @@
 // (see analyzer.js, mistake-tagger.js) — this reuses that to build puzzles
 // out of the player's own real blunders instead.
 
+import { pvToSan } from "./chess-helpers";
 import { CATEGORY_TO_PUZZLE_THEME } from "./weakness-stats";
 
 const gameLabelFor = (game) =>
@@ -43,6 +44,10 @@ export const extractTacticCards = (game) => {
         playedSan: m.san,
         bestSan: m.bestSan,
         bestUci: m.bestPv[0],
+        // What actually punished the blunder in the real game — shown
+        // on request so the player can see concretely why it was wrong,
+        // not just be told "it was a fork".
+        refutationSan: pvToSan(m.fen, m.refutationPv).slice(0, 4),
         categoryId: top.id,
         categoryLabel: top.label,
         puzzleTheme,
@@ -77,4 +82,9 @@ export const toQuiz = (card) => ({
   theme: card.puzzleTheme,
   difficulty: difficultyForCpLost(card.cpLost),
   description: card.categoryLabel,
+  // Extra fields (ignored by the static-catalog puzzle path, only present
+  // for Tactics Notebook quizzes) — let puzzle-mode.jsx show what was
+  // actually played in the real game and what punished it.
+  playedSan: card.playedSan,
+  refutationSan: card.refutationSan,
 });

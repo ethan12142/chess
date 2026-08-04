@@ -10,7 +10,12 @@
 
 import { Chess } from "chess.js";
 
-import { findHangingPieces, PIECE_NAMES, PIECE_NAMES_ZH } from "./intelligence";
+import {
+  detectFork,
+  findHangingPieces,
+  PIECE_NAMES,
+  PIECE_NAMES_ZH,
+} from "./intelligence";
 import { classifyLineMotifs } from "./position-coach";
 
 // Pieces of `entry.side` that became hanging as a direct result of this
@@ -23,6 +28,30 @@ const newlyHangingPieces = (entry) => {
   return after
     .filter((p) => !beforeSquares.has(p.square))
     .sort((a, b) => b.value - a.value);
+};
+
+// Which specific pieces the opponent's refutation forks — reuses the same
+// detectFork used by classifyLineMotifs, so the label can name the actual
+// targets instead of just saying "a fork" with no detail.
+const describeRefutationFork = (entry) => {
+  try {
+    const game = new Chess(entry.fen);
+    const uci = entry.refutationPv[0];
+    const move = game.move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci[4],
+    });
+    if (!move) return null;
+    const fork = detectFork(game, move.color, move.to);
+    if (!fork) return null;
+    return {
+      zh: fork.targets.map((t) => PIECE_NAMES_ZH[t.piece]).join("和"),
+      en: fork.targets.map((t) => PIECE_NAMES[t.piece]).join(" and "),
+    };
+  } catch {
+    return null;
+  }
 };
 
 // "Walked into ..." — evaluated on the position AFTER the blunder, using
@@ -51,9 +80,12 @@ const walkedIntoCategories = (entry) => {
 
   const motifs = classifyLineMotifs(entry.fen, entry.refutationPv);
   if (motifs.some((m) => m.startsWith("forks"))) {
+    const detail = describeRefutationFork(entry);
     categories.push({
       id: "walked-into-fork",
-      label: "走進了對方的抓叉（Walked into a fork）",
+      label: detail
+        ? `走進了對方的抓叉，同時威脅${detail.zh}（Walked into a fork on the ${detail.en}）`
+        : "走進了對方的抓叉（Walked into a fork）",
       severity: 90,
     });
   }
