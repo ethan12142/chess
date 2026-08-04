@@ -16,6 +16,7 @@ import PositionSetupDialog from "@/components/position-setup-dialog";
 import PuzzleMode from "@/components/puzzle-mode";
 import SavedGamesDialog from "@/components/saved-games-dialog";
 import SettingsDialog from "@/components/settings-dialog";
+import TacticsNotebookDialog from "@/components/tactics-notebook-dialog";
 import TrainingPanel from "@/components/training-panel";
 import WeaknessDashboardDialog from "@/components/weakness-dashboard-dialog";
 import useAiChat from "@/hooks/use-ai-chat";
@@ -32,6 +33,8 @@ import {
   destroyStockfishEngine,
   StockfishEngine,
 } from "@/lib/stockfish";
+import { toQuiz } from "@/lib/tactics-notebook";
+import useTacticsNotebookStore from "@/store/use-tactics-notebook-store";
 
 // ── Local helpers ─────────────────────────────────────────────────────────────
 const getApiKey = () => localStorage.getItem("chess-coach-api-key") || "";
@@ -202,6 +205,13 @@ const App = () => {
   const [initialPuzzleTheme, setInitialPuzzleTheme] = useState(null);
   const autoSaveTimerReference = useRef(null);
   const [positionSetupOpen, setPositionSetupOpen] = useState(false);
+  const [tacticsNotebookOpen, setTacticsNotebookOpen] = useState(false);
+  const [customPuzzleSet, setCustomPuzzleSet] = useState(null);
+  const tacticCards = useTacticsNotebookStore((s) => s.tacticCards);
+  const fetchTacticCards = useTacticsNotebookStore((s) => s.fetchTacticCards);
+  useEffect(() => {
+    fetchTacticCards();
+  }, [fetchTacticCards]);
 
   // ── Game report ──────────────────────────────────────────────────────────
   const [gameReport, setGameReport] = useState(null);
@@ -1028,6 +1038,7 @@ const App = () => {
         onOpenSavedGames={() => setSavedGamesOpen(true)}
         onOpenGameArchive={() => setArchiveOpen(true)}
         onOpenWeaknessDashboard={() => setWeaknessDashboardOpen(true)}
+        onOpenTacticsNotebook={() => setTacticsNotebookOpen(true)}
         onOpenLichess={handleOpenLichess}
         opponent={opponent}
         onOpponentChange={setOpponent}
@@ -1195,8 +1206,25 @@ const App = () => {
         open={weaknessDashboardOpen}
         onClose={() => setWeaknessDashboardOpen(false)}
         onPracticeTheme={(theme) => {
-          setInitialPuzzleTheme(theme);
+          // Prefer the player's own real mistakes for this theme (Tactics
+          // Notebook) over the generic curated catalog when any exist.
+          const ownCards = tacticCards.filter((c) => c.puzzleTheme === theme);
           setWeaknessDashboardOpen(false);
+          if (ownCards.length > 0) {
+            setCustomPuzzleSet(ownCards.map(toQuiz));
+          } else {
+            setInitialPuzzleTheme(theme);
+          }
+          setPuzzleOpen(true);
+        }}
+      />
+
+      <TacticsNotebookDialog
+        open={tacticsNotebookOpen}
+        onClose={() => setTacticsNotebookOpen(false)}
+        onPractice={(quizzes) => {
+          setCustomPuzzleSet(quizzes);
+          setTacticsNotebookOpen(false);
           setPuzzleOpen(true);
         }}
       />
@@ -1206,8 +1234,10 @@ const App = () => {
           onClose={() => {
             setPuzzleOpen(false);
             setInitialPuzzleTheme(null);
+            setCustomPuzzleSet(null);
           }}
           initialTheme={initialPuzzleTheme}
+          customQuizzes={customPuzzleSet}
         />
       )}
       {openingDrillOpen && (

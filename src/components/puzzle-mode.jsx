@@ -42,9 +42,12 @@ export default function PuzzleMode({
   onClose,
   initialDifficulty = null,
   initialTheme = null,
+  customQuizzes = null,
 }) {
-  const [quizEntries, setQuizEntries] = useState([]);
-  const [catalogState, setCatalogState] = useState("loading");
+  const [quizEntries, setQuizEntries] = useState(() => customQuizzes ?? []);
+  const [catalogState, setCatalogState] = useState(() =>
+    customQuizzes ? "ready" : "loading",
+  );
   const [loadError, setLoadError] = useState("");
   const [puzzleIndex, setPuzzleIndex] = useState(0);
   const [sessionStats, setSessionStats] = useState({ solved: 0, failed: 0 });
@@ -62,6 +65,8 @@ export default function PuzzleMode({
   const engineTimeoutReference = useRef(null);
 
   useEffect(() => {
+    if (customQuizzes) return undefined;
+
     let cancelled = false;
 
     const loadCatalog = async () => {
@@ -97,7 +102,7 @@ export default function PuzzleMode({
       cancelled = true;
       clearTimeout(engineTimeoutReference.current);
     };
-  }, [initialDifficulty, initialTheme]);
+  }, [initialDifficulty, initialTheme, customQuizzes]);
 
   // ── Initialise / reset on puzzle change ──────────────────────────────────
   useEffect(() => {
@@ -110,7 +115,9 @@ export default function PuzzleMode({
       clearTimeout(engineTimeoutReference.current);
 
       try {
-        const nextPuzzle = await loadQuizByFile(entry.file);
+        const nextPuzzle = customQuizzes
+          ? entry
+          : await loadQuizByFile(entry.file);
         if (cancelled) return;
 
         const g = new Chess(nextPuzzle.fen);
@@ -136,7 +143,7 @@ export default function PuzzleMode({
     return () => {
       cancelled = true;
     };
-  }, [puzzleIndex, quizEntries]);
+  }, [puzzleIndex, quizEntries, customQuizzes]);
 
   // ── Play the "engine" response (odd solution steps) ───────────────────────
   const playEngineMove = useCallback(

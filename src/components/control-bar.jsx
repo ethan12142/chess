@@ -13,6 +13,7 @@ import {
   Sun,
   ExternalLink,
   LayoutGrid,
+  Swords,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
@@ -127,6 +128,7 @@ const ControlBar = ({
   onOpenSavedGames,
   onOpenGameArchive,
   onOpenWeaknessDashboard,
+  onOpenTacticsNotebook,
   onOpenLichess,
   onSetPosition,
   opponent,
@@ -210,6 +212,11 @@ const ControlBar = ({
       <Button variant="ghost" size="sm" onClick={onOpenWeaknessDashboard}>
         <TrendingUp className="h-4 w-4" />
         Weakness Dashboard
+      </Button>
+
+      <Button variant="ghost" size="sm" onClick={onOpenTacticsNotebook}>
+        <Swords className="h-4 w-4" />
+        Tactics Notebook
       </Button>
 
       <Button
