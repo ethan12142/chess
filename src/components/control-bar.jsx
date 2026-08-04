@@ -12,6 +12,7 @@ import {
   Moon,
   Sun,
   ExternalLink,
+  LayoutGrid,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
@@ -127,6 +128,7 @@ const ControlBar = ({
   onOpenGameArchive,
   onOpenWeaknessDashboard,
   onOpenLichess,
+  onSetPosition,
   opponent,
   onOpponentChange,
   difficulty,
@@ -220,10 +222,15 @@ const ControlBar = ({
         Lichess
       </Button>
 
-      {/* <Button variant="ghost" size="sm" onClick={onSetPosition}>
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onSetPosition}
+        title="Load any FEN/PGN position and move both sides freely"
+      >
         <LayoutGrid className="h-4 w-4" />
         Set Position
-      </Button> */}
+      </Button>
 
       {/* <TrainDropdown
         onOpenPuzzles={onOpenPuzzles}

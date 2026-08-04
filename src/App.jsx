@@ -936,6 +936,10 @@ const App = () => {
         }
         gameReference.current = g;
         setFen(g.fen());
+        // Custom positions are for trying out arbitrary moves and analyzing
+        // each one — hand control of both sides to the player instead of
+        // letting the engine/AI auto-reply.
+        setOpponent("manual");
         const hist = g.history({ verbose: true });
         const temporaryG = new Chess();
         const newHistory = hist.map((m) => {
@@ -973,7 +977,7 @@ const App = () => {
 
       return true;
     },
-    [triggerPostGameAnalysis, isAnalyzingRef],
+    [triggerPostGameAnalysis, isAnalyzingRef, setOpponent],
   );
 
   // ── Copy PGN ─────────────────────────────────────────────────────────────
