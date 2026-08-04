@@ -620,8 +620,17 @@ const App = () => {
   );
 
   // ── Review navigation ────────────────────────────────────────────────────
-  const handleJumpToMove = useCallback((index) => setViewIndex(index), []);
-  const handleExitReview = useCallback(() => setViewIndex(null), []);
+  // Jumping to a different position invalidates any suggestion arrow drawn
+  // for the position we just left — clear it so it doesn't linger pointing
+  // at squares that no longer mean anything.
+  const handleJumpToMove = useCallback((index) => {
+    setViewIndex(index);
+    setBestMoveArrows([]);
+  }, []);
+  const handleExitReview = useCallback(() => {
+    setViewIndex(null);
+    setBestMoveArrows([]);
+  }, []);
 
   const handleNavigateBack = useCallback(() => {
     setViewIndex((previous) => {
@@ -630,6 +639,7 @@ const App = () => {
       }
       return previous > 0 ? previous - 1 : -1;
     });
+    setBestMoveArrows([]);
   }, [moveHistory.length]);
 
   const handleNavigateForward = useCallback(() => {
@@ -638,6 +648,7 @@ const App = () => {
       const next = previous + 1;
       return next >= moveHistory.length ? null : next;
     });
+    setBestMoveArrows([]);
   }, [moveHistory.length]);
 
   // ── Keyboard navigation ──────────────────────────────────────────────────

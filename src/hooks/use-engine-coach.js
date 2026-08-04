@@ -15,6 +15,26 @@ import { buildMyMoveCard, buildThreatCard } from "@/lib/intelligence";
 import { buildCoachInsights, classifyLineMotifs } from "@/lib/position-coach";
 import { getStockfishEngine } from "@/lib/stockfish";
 
+// Best-move arrow (green) + anticipated-reply arrow (blue) from a PV.
+const buildArrowsFromPv = (pv) => {
+  const arrows = [];
+  if (pv?.[0]?.length >= 4) {
+    arrows.push({
+      startSquare: pv[0].slice(0, 2),
+      endSquare: pv[0].slice(2, 4),
+      color: "#22c55e",
+    });
+  }
+  if (pv?.[1]?.length >= 4) {
+    arrows.push({
+      startSquare: pv[1].slice(0, 2),
+      endSquare: pv[1].slice(2, 4),
+      color: "#3b82f6",
+    });
+  }
+  return arrows;
+};
+
 const toMoveBullet = (move) =>
   `- **${move.move}** (${move.verdict}): ${move.idea}`;
 
@@ -326,6 +346,7 @@ const useEngineCoach = ({
         ...previous,
         { role: "assistant", content, type: "engine" },
       ]);
+      setBestMoveArrows(buildArrowsFromPv(result.pv));
     } catch (error) {
       setMessages((previous) => [
         ...previous,
@@ -338,7 +359,14 @@ const useEngineCoach = ({
     } finally {
       setIsLoading(false);
     }
-  }, [gameRef, applyEvalScore, setMessages, setIsLoading, showEngineLines]);
+  }, [
+    gameRef,
+    applyEvalScore,
+    setMessages,
+    setIsLoading,
+    showEngineLines,
+    setBestMoveArrows,
+  ]);
 
   // ── Manual: Best Move ────────────────────────────────────────────────
   const handleEngineBestMove = useCallback(async () => {
@@ -359,23 +387,7 @@ const useEngineCoach = ({
           ...previous,
           { role: "assistant", content: card, type: "best-move-card" },
         ]);
-        // Draw arrows for best move (green = primary, blue = response)
-        const arrows = [];
-        if (result.pv?.[0]?.length >= 4) {
-          arrows.push({
-            startSquare: result.pv[0].slice(0, 2),
-            endSquare: result.pv[0].slice(2, 4),
-            color: "#22c55e",
-          });
-        }
-        if (result.pv?.[1]?.length >= 4) {
-          arrows.push({
-            startSquare: result.pv[1].slice(0, 2),
-            endSquare: result.pv[1].slice(2, 4),
-            color: "#3b82f6",
-          });
-        }
-        setBestMoveArrows(arrows);
+        setBestMoveArrows(buildArrowsFromPv(result.pv));
       } else {
         setMessages((previous) => [
           ...previous,
@@ -542,6 +554,7 @@ const useEngineCoach = ({
             content,
           },
         ]);
+        setBestMoveArrows(buildArrowsFromPv(result.pv));
       } catch (error) {
         setMessages((previous) => [
           ...previous,
@@ -554,7 +567,14 @@ const useEngineCoach = ({
         setIsLoading(false);
       }
     },
-    [gameRef, applyEvalScore, setMessages, setIsLoading, showEngineLines],
+    [
+      gameRef,
+      applyEvalScore,
+      setMessages,
+      setIsLoading,
+      showEngineLines,
+      setBestMoveArrows,
+    ],
   );
 
   return {
