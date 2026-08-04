@@ -66,7 +66,7 @@ const App = () => {
     viewIndexReference.current = viewIndex;
   }, [viewIndex]);
 
-  const [isLiveMode, setIsLiveMode] = useState(false);
+  const [isLiveMode, setIsLiveMode] = useState(true);
   const [isLoading, setIsLoading] = useState(false);
   const [moveQuality, setMoveQuality] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -144,6 +144,14 @@ const App = () => {
     const entry = moveHistory[viewIndex];
     return entry ? { from: entry.from, to: entry.to } : null;
   }, [viewIndex, moveHistory, lastMoveSquares]);
+
+  // Opens Lichess's analysis board in a new tab, preloaded with whatever
+  // position is currently on screen (respects Review Mode via displayGame).
+  const handleOpenLichess = useCallback(() => {
+    const fen = displayGame.fen();
+    const url = `https://lichess.org/analysis/${fen.replace(/ /g, "_")}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+  }, [displayGame]);
 
   // ── Training board state (declared early — used in displayBoardGame memo) ───
   // Shape: { fen: string|null, orientation: string, arrows: [], isTrainingActive: bool }
@@ -1016,6 +1024,7 @@ const App = () => {
         onOpenSavedGames={() => setSavedGamesOpen(true)}
         onOpenGameArchive={() => setArchiveOpen(true)}
         onOpenWeaknessDashboard={() => setWeaknessDashboardOpen(true)}
+        onOpenLichess={handleOpenLichess}
         opponent={opponent}
         onOpponentChange={setOpponent}
         difficulty={difficulty}

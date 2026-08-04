@@ -11,6 +11,7 @@ import {
   TrendingUp,
   Moon,
   Sun,
+  ExternalLink,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
@@ -125,6 +126,7 @@ const ControlBar = ({
   onOpenSavedGames,
   onOpenGameArchive,
   onOpenWeaknessDashboard,
+  onOpenLichess,
   opponent,
   onOpponentChange,
   difficulty,
@@ -206,6 +208,16 @@ const ControlBar = ({
       <Button variant="ghost" size="sm" onClick={onOpenWeaknessDashboard}>
         <TrendingUp className="h-4 w-4" />
         Weakness Dashboard
+      </Button>
+
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onOpenLichess}
+        title="Open the current position on Lichess's analysis board"
+      >
+        <ExternalLink className="h-4 w-4" />
+        Lichess
       </Button>
 
       {/* <Button variant="ghost" size="sm" onClick={onSetPosition}>
