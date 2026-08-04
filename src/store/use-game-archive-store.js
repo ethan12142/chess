@@ -6,6 +6,7 @@ import {
   deleteArchivedGame,
   findArchivedGamesByHash,
 } from "@/lib/game-archive-db";
+import { tagGame } from "@/lib/mistake-tagger";
 
 const useGameArchiveStore = create((set, get) => ({
   archivedGames: [],
@@ -33,6 +34,28 @@ const useGameArchiveStore = create((set, get) => ({
   removeArchivedGame: async (id) => {
     await deleteArchivedGame(id);
     await get().fetchArchivedGames();
+  },
+
+  /**
+   * Re-run mistake categorization on every archived game's already-computed
+   * Stockfish data (bestPv/refutationPv/etc., saved per move since Phase 1)
+   * — no re-fetching, no re-analyzing. Lets category-logic fixes (e.g. the
+   * detectFork over-triggering fix) apply to games imported before the fix
+   * without spending Chess.com API calls or Stockfish time again.
+   * @returns {Promise<number>} how many games were retagged
+   */
+  retagAllGames: async () => {
+    const games = await listArchivedGames();
+    for (const game of games) {
+      const retaggedMoveSummary = tagGame(game.analysis.moveSummary);
+
+      await saveArchivedGame({
+        ...game,
+        analysis: { ...game.analysis, moveSummary: retaggedMoveSummary },
+      });
+    }
+    await get().fetchArchivedGames();
+    return games.length;
   },
 }));
 

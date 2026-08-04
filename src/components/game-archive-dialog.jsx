@@ -1,4 +1,12 @@
-import { X, Archive, Trash2, Clock, ChevronRight, Plus } from "lucide-react";
+import {
+  X,
+  Archive,
+  Trash2,
+  Clock,
+  ChevronRight,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 
 import ChesscomImportDialog from "@/components/chesscom-import-dialog";
@@ -60,11 +68,17 @@ const ArchivedGameRow = ({ game, onView, onDelete }) => (
  *
  */
 export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
-  const { archivedGames, fetchArchivedGames, removeArchivedGame } =
-    useGameArchiveStore();
+  const {
+    archivedGames,
+    fetchArchivedGames,
+    removeArchivedGame,
+    retagAllGames,
+  } = useGameArchiveStore();
   const [importOpen, setImportOpen] = useState(false);
   const [viewingGame, setViewingGame] = useState(null);
   const [chesscomOpen, setChesscomOpen] = useState(false);
+  const [retagging, setRetagging] = useState(false);
+  const [retagMessage, setRetagMessage] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -98,6 +112,17 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
     setChesscomOpen(false);
     fetchArchivedGames();
   }, [fetchArchivedGames]);
+
+  const handleRetagAll = useCallback(async () => {
+    setRetagging(true);
+    setRetagMessage("");
+    try {
+      const count = await retagAllGames();
+      setRetagMessage(`已重新標記 ${count} 局棋局。`);
+    } finally {
+      setRetagging(false);
+    }
+  }, [retagAllGames]);
 
   if (!open) return null;
 
@@ -144,14 +169,33 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
             </Button>
 
             <section>
-              <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
-                Imported Games{" "}
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                  Imported Games{" "}
+                  {archivedGames.length > 0 && (
+                    <span className="text-primary font-bold">
+                      {archivedGames.length}
+                    </span>
+                  )}
+                </h3>
                 {archivedGames.length > 0 && (
-                  <span className="text-primary font-bold">
-                    {archivedGames.length}
-                  </span>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={handleRetagAll}
+                    disabled={retagging}
+                    className="h-6 px-2 text-[11px] gap-1 text-muted-foreground"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${retagging ? "animate-spin" : ""}`}
+                    />
+                    {retagging ? "重新標記中…" : "重新標記全部"}
+                  </Button>
                 )}
-              </h3>
+              </div>
+              {retagMessage && (
+                <p className="text-[11px] text-primary mb-2">{retagMessage}</p>
+              )}
 
               {archivedGames.length === 0 ? (
                 <div className="text-center py-8 text-sm text-muted-foreground">
