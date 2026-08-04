@@ -130,6 +130,14 @@ const App = () => {
     return g;
   }, [viewIndex, moveHistory]);
 
+  // Engine calls (Analyze/Best Move/Hint/Think Like a GM) must analyze
+  // whatever position is actually on screen, including while scrubbing
+  // through Review Mode — not just the live game's latest position.
+  const displayGameReference = useRef(gameReference.current);
+  useEffect(() => {
+    displayGameReference.current = displayGame;
+  }, [displayGame]);
+
   const displayLastMoveSquares = useMemo(() => {
     if (viewIndex === null) return lastMoveSquares;
     if (viewIndex < 0) return null;
@@ -252,7 +260,7 @@ const App = () => {
     triggerPostGameAnalysis,
     isAnalyzingRef,
   } = useEngineCoach({
-    gameRef: gameReference,
+    gameRef: displayGameReference,
     setMessages,
     setEvalScore,
     setIsLoading,
