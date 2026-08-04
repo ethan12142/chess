@@ -468,23 +468,65 @@ export const getAttackedSquares = (game, square) => {
 };
 
 /**
+ * Replace the piece at `square` within a FEN string's placement field with
+ * `pieceChar` (a single FEN piece letter, or null to empty the square).
+ * Used instead of chess.js's imperative `.remove()`/`.put()`, which corrupts
+ * its internal position hash and can crash (mixing BigInt with a stale
+ * number) the next time a resulting move happens to be checkmate.
+ */
+const withSquareReplaced = (fen, square, pieceChar) => {
+  const [placement, ...rest] = fen.split(" ");
+  const file = square.charCodeAt(0) - 97; // 0-7 (a-h)
+  const rankFromTop = 8 - Number(square[1]); // 0-7, matches FEN's rank-8-first rows
+
+  const rows = placement.split("/");
+  const cells = [];
+  for (const ch of rows[rankFromTop]) {
+    if (/\d/.test(ch)) cells.push(...Array(Number(ch)).fill(null));
+    else cells.push(ch);
+  }
+  cells[file] = pieceChar;
+
+  let compressed = "";
+  let run = 0;
+  for (const cell of cells) {
+    if (cell === null) {
+      run += 1;
+      continue;
+    }
+    if (run > 0) {
+      compressed += run;
+      run = 0;
+    }
+    compressed += cell;
+  }
+  if (run > 0) compressed += run;
+
+  rows[rankFromTop] = compressed;
+  return [rows.join("/"), ...rest].join(" ");
+};
+
+/**
  * Check if a square is attacked/defended by the given color.
  *
  * chess.js's legal moves never include capturing your own piece, so when
  * `square` holds one of attackerColor's own pieces (i.e. we're checking
- * whether it's defended), we swap in a dummy enemy pawn first so a
- * defender's "capture" of it shows up as a normal legal move.
+ * whether it's defended), we swap in a dummy enemy knight there first (a
+ * knight rather than a pawn so the substitution is legal on any rank,
+ * including 1/8) so a defender's "capture" of it shows up as a normal legal
+ * move. Built via a fresh FEN-string parse, not `.remove()`/`.put()` on a
+ * live instance (see withSquareReplaced's doc comment for why).
  */
 export const isSquareAttackedBy = (game, square, attackerColor) => {
   const occupant = game.get(square);
   let scanGame = game;
   if (occupant && occupant.color === attackerColor && occupant.type !== "k") {
-    scanGame = new Chess(game.fen());
-    scanGame.remove(square);
-    scanGame.put(
-      { type: "p", color: attackerColor === "w" ? "b" : "w" },
-      square,
-    );
+    const dummyChar = attackerColor === "w" ? "n" : "N";
+    try {
+      scanGame = new Chess(withSquareReplaced(game.fen(), square, dummyChar));
+    } catch {
+      return false;
+    }
   }
 
   const board = scanGame.board();
@@ -551,10 +593,37 @@ export const detectFork = (game, opponentColor, lastMoveTo) => {
   // Get all squares attacked by the piece that just moved
   const attacked = getAttackedSquares(game, lastMoveTo);
 
-  // Filter to valuable victim pieces
+  // Defense-checking a target needs a board where the forking piece isn't
+  // also giving check — otherwise chess.js's legal-move filter (every move
+  // must resolve that check) makes every other piece on the board look
+  // "undefended", since only check-resolving moves count as legal. Any such
+  // check is caused by this same forking piece, so clearing its square
+  // neutralizes exactly that confound without changing what's actually
+  // being asked ("could victimColor's other pieces recapture on this
+  // square"). Built via a fresh FEN-string parse, not `.remove()` on a live
+  // instance (see withSquareReplaced's doc comment for why).
+  let boardForDefenseCheck = game;
+  try {
+    boardForDefenseCheck = new Chess(
+      withSquareReplaced(game.fen(), lastMoveTo, null),
+    );
+  } catch {
+    /* fall back to the original board if the edit somehow produces an
+       invalid position — worst case the check-confound isn't neutralized */
+  }
+
+  // Filter to targets that are actually winnable — merely "attacking two
+  // valuable pieces" isn't a fork if both are defended (capturing either
+  // just trades evenly, so there's nothing to actually win). The king is
+  // always a valid target (it's forced to respond); any other piece only
+  // counts if it isn't defended.
   const targets = attacked.filter((s) => {
     const p = game.get(s);
-    return p && p.color === victimColor && PIECE_VALUES[p.type] >= 3;
+    if (!p || p.color !== victimColor || PIECE_VALUES[p.type] < 3) {
+      return false;
+    }
+    if (p.type === "k") return true;
+    return !isSquareAttackedBy(boardForDefenseCheck, s, victimColor);
   });
 
   if (targets.length >= 2) {
