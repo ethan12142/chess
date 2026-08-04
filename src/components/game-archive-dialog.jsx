@@ -6,8 +6,10 @@ import {
   ChevronRight,
   Plus,
   RefreshCw,
+  Download,
+  Upload,
 } from "lucide-react";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 
 import ChesscomImportDialog from "@/components/chesscom-import-dialog";
 import ImportGameDialog from "@/components/import-game-dialog";
@@ -73,12 +75,17 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
     fetchArchivedGames,
     removeArchivedGame,
     retagAllGames,
+    exportArchive,
+    importArchive,
   } = useGameArchiveStore();
   const [importOpen, setImportOpen] = useState(false);
   const [viewingGame, setViewingGame] = useState(null);
   const [chesscomOpen, setChesscomOpen] = useState(false);
   const [retagging, setRetagging] = useState(false);
   const [retagMessage, setRetagMessage] = useState("");
+  const [restoring, setRestoring] = useState(false);
+  const [restoreMessage, setRestoreMessage] = useState("");
+  const restoreFileReference = useRef(null);
 
   useEffect(() => {
     if (!open) return;
@@ -124,6 +131,37 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
     }
   }, [retagAllGames]);
 
+  const handleExport = useCallback(async () => {
+    const json = await exportArchive();
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `chess-coach-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }, [exportArchive]);
+
+  const handleRestoreFile = useCallback(
+    async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      setRestoring(true);
+      setRestoreMessage("");
+      try {
+        const text = await file.text();
+        const count = await importArchive(text);
+        setRestoreMessage(`已還原 ${count} 局棋局。`);
+      } catch (error_) {
+        setRestoreMessage(`還原失敗：${error_.message}`);
+      } finally {
+        setRestoring(false);
+      }
+    },
+    [importArchive],
+  );
+
   if (!open) return null;
 
   return (
@@ -167,6 +205,41 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
               <Plus className="h-3.5 w-3.5" />
               Import from Chess.com
             </Button>
+
+            <div className="flex gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={handleExport}
+                disabled={archivedGames.length === 0}
+                className="flex-1 gap-1.5"
+              >
+                <Download className="h-3.5 w-3.5" />
+                匯出備份
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => restoreFileReference.current?.click()}
+                disabled={restoring}
+                className="flex-1 gap-1.5"
+              >
+                <Upload
+                  className={`h-3.5 w-3.5 ${restoring ? "animate-pulse" : ""}`}
+                />
+                {restoring ? "還原中…" : "還原備份"}
+              </Button>
+              <input
+                ref={restoreFileReference}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={handleRestoreFile}
+              />
+            </div>
+            {restoreMessage && (
+              <p className="text-[11px] text-primary -mt-2">{restoreMessage}</p>
+            )}
 
             <section>
               <div className="flex items-center justify-between mb-2">

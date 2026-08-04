@@ -57,6 +57,41 @@ const useGameArchiveStore = create((set, get) => ({
     await get().fetchArchivedGames();
     return games.length;
   },
+
+  /**
+   * Serialize the whole archive to a JSON string so it can be downloaded
+   * and moved to a new machine (IndexedDB doesn't survive a browser-data
+   * wipe or a computer switch on its own).
+   * @returns {Promise<string>}
+   */
+  exportArchive: async () => {
+    const games = await listArchivedGames();
+    return JSON.stringify(
+      { version: 1, exportedAt: Date.now(), games },
+      null,
+      2,
+    );
+  },
+
+  /**
+   * Restore games from a JSON string previously produced by exportArchive.
+   * Games are saved by their original id, so re-importing the same backup
+   * is safe (overwrites rather than duplicates).
+   * @param {string} jsonText
+   * @returns {Promise<number>} how many games were restored
+   */
+  importArchive: async (jsonText) => {
+    const parsed = JSON.parse(jsonText);
+    const games = parsed?.games;
+    if (!Array.isArray(games)) {
+      throw new TypeError("這不是有效的備份檔案。");
+    }
+    for (const game of games) {
+      await saveArchivedGame(game);
+    }
+    await get().fetchArchivedGames();
+    return games.length;
+  },
 }));
 
 export default useGameArchiveStore;

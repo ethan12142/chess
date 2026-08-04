@@ -58,6 +58,7 @@ export default [
         webkitAudioContext: "readonly",
         Worker: "readonly",
         indexedDB: "readonly",
+        Blob: "readonly",
       },
     },
 
