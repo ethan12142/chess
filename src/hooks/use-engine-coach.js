@@ -209,11 +209,6 @@ const buildGMMarkdownFromEngine = (
     "",
     `## Best Move 最佳著法: \`${bestMove}\``,
     bestMoveReason,
-    "",
-    "## Why 為什麼",
-    `- 它在這個局面中維持了最強的引擎評估。（It preserves the strongest engine evaluation in the position.）`,
-    `- 它給了一條清楚的計算路徑，而不是走向一個慢吞吞的計畫。（It gives a clear calculation path instead of drifting into a slower plan.）`,
-    `- 它是由目前引擎能算到最深的推薦線支持的。（It is backed by the deepest principal variation currently available from the engine.）`,
   ].join("\n");
 };
 
