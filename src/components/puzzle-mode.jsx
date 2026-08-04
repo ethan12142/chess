@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Lightbulb,
   SkipForward,
+  ExternalLink,
 } from "lucide-react";
 import { useState, useCallback, useEffect, useRef } from "react";
 import { Chessboard } from "react-chessboard";
@@ -271,6 +272,12 @@ export default function PuzzleMode({
     if (puzzleIndex > 0) setPuzzleIndex((index) => index - 1);
   }, [puzzleIndex]);
 
+  const handleOpenLichess = useCallback(() => {
+    if (!fen) return;
+    const url = `https://lichess.org/analysis/${fen.replace(/ /g, "_")}`;
+    window.open(url, "_blank", "noopener,noreferrer");
+  }, [fen]);
+
   if (catalogState === "loading") {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200">
@@ -313,6 +320,7 @@ export default function PuzzleMode({
   const progressPct = ((solutionStep / puzzle.solution.length) * 100).toFixed(
     0,
   );
+  const sideToMove = new Chess(fen).turn() === "w" ? "white" : "black";
 
   // Total puzzles solved in the session
   const _totalDone = sessionStats.solved + sessionStats.failed;
@@ -335,9 +343,9 @@ export default function PuzzleMode({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="bg-card border border-border rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-200 flex flex-col md:flex-row gap-0 w-full max-w-225 overflow-hidden max-h-[95vh]">
+      <div className="bg-card border border-border rounded-2xl shadow-2xl animate-in fade-in zoom-in-95 duration-200 flex flex-col md:flex-row gap-0 w-full max-w-300 overflow-hidden max-h-[95vh]">
         {/* ── Left: Board ──────────────────────────────────────────────────── */}
-        <div className="shrink-0 w-full md:w-105 flex items-center justify-center p-4 bg-black/20">
+        <div className="shrink-0 w-full md:w-140 flex items-center justify-center p-4 bg-black/20">
           <div className="w-full">
             <Chessboard
               options={{
@@ -374,12 +382,21 @@ export default function PuzzleMode({
                 Puzzle {puzzleIndex + 1} / {quizEntries.length}
               </p>
             </div>
-            <button
-              onClick={onClose}
-              className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-secondary"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                onClick={handleOpenLichess}
+                title="Open this position on Lichess's analysis board"
+                className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-secondary"
+              >
+                <ExternalLink className="w-4 h-4" />
+              </button>
+              <button
+                onClick={onClose}
+                className="text-muted-foreground hover:text-foreground transition-colors p-1 rounded-md hover:bg-secondary"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {/* Session stats */}
@@ -415,6 +432,17 @@ export default function PuzzleMode({
               </span>
               <span className="text-xs text-muted-foreground">
                 {themeEmoji[puzzle.theme] ?? "♟"} {puzzle.theme}
+              </span>
+              <span
+                className={`text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded ${
+                  sideToMove === "white"
+                    ? "bg-white/10 text-white"
+                    : "bg-black/40 text-neutral-200"
+                }`}
+              >
+                {sideToMove === "white"
+                  ? "白方走 White to move"
+                  : "黑方走 Black to move"}
               </span>
             </div>
             <p className="text-xs text-muted-foreground">
