@@ -7,14 +7,24 @@ import {
   findArchivedGamesByHash,
 } from "@/lib/game-archive-db";
 import { tagGame } from "@/lib/mistake-tagger";
+import { ownsRecord } from "@/lib/profiles";
+import useProfileStore from "@/store/use-profile-store";
+
+const activeProfile = () => useProfileStore.getState().activeProfile();
+const forActiveProfile = (games) =>
+  games.filter((game) => ownsRecord(game, activeProfile()));
 
 const useGameArchiveStore = create((set, get) => ({
+  // Every profile's games, and the active profile's slice of them. Most UI
+  // reads `archivedGames`, so it is per-profile without knowing about
+  // profiles at all.
+  allArchivedGames: [],
   archivedGames: [],
 
   /** Reload the archived games list from IndexedDB into the store. */
   fetchArchivedGames: async () => {
     const games = await listArchivedGames();
-    set({ archivedGames: games });
+    set({ allArchivedGames: games, archivedGames: forActiveProfile(games) });
   },
 
   /**
@@ -24,10 +34,25 @@ const useGameArchiveStore = create((set, get) => ({
    * @returns {Promise<{id: string, duplicateOf: object|null}>}
    */
   importGame: async (record) => {
-    const dupes = await findArchivedGamesByHash(record.pgnHash);
-    const id = await saveArchivedGame(record);
+    const profile = activeProfile();
+    const stamped = { ...record, profileId: record.profileId ?? profile?.id };
+    // Only the same profile's copy counts as a duplicate — two students who
+    // played each other may both import that game.
+    const dupe = (await findArchivedGamesByHash(record.pgnHash)).find((game) =>
+      ownsRecord(game, profile),
+    );
+    const id = await saveArchivedGame(stamped);
     await get().fetchArchivedGames();
-    return { id, duplicateOf: dupes[0] ?? null };
+    return { id, duplicateOf: dupe ?? null };
+  },
+
+  /**
+   * Overwrite an archived record in place (same id) — e.g. after editing its
+   * players or time control — and refresh the list.
+   */
+  updateArchivedGame: async (record) => {
+    await saveArchivedGame(record);
+    await get().fetchArchivedGames();
   },
 
   /** Delete an archived game by id and refresh the list. */
@@ -65,9 +90,15 @@ const useGameArchiveStore = create((set, get) => ({
    * @returns {Promise<string>}
    */
   exportArchive: async () => {
-    const games = await listArchivedGames();
+    const { profiles } = useProfileStore.getState();
+    const legacy = profiles.find((p) => p.legacy);
+    // Stamp pre-profile games with their owner so they land in the right
+    // profile when restored on another computer.
+    const games = (await listArchivedGames()).map((game) =>
+      game.profileId || !legacy ? game : { ...game, profileId: legacy.id },
+    );
     return JSON.stringify(
-      { version: 1, exportedAt: Date.now(), games },
+      { version: 2, exportedAt: Date.now(), profiles, games },
       null,
       2,
     );
@@ -86,6 +117,11 @@ const useGameArchiveStore = create((set, get) => ({
     if (!Array.isArray(games)) {
       throw new TypeError("這不是有效的備份檔案。");
     }
+    // v2 backups carry their profiles; v1 games have no profileId and fall
+    // to the local legacy profile.
+    if (Array.isArray(parsed.profiles)) {
+      useProfileStore.getState().mergeProfiles(parsed.profiles);
+    }
     for (const game of games) {
       await saveArchivedGame(game);
     }
@@ -95,3 +131,12 @@ const useGameArchiveStore = create((set, get) => ({
 }));
 
 export default useGameArchiveStore;
+
+// Re-slice the archive whenever the active profile changes.
+useProfileStore.subscribe((state, previous) => {
+  if (state.activeProfileId === previous.activeProfileId) return;
+  const { allArchivedGames } = useGameArchiveStore.getState();
+  useGameArchiveStore.setState({
+    archivedGames: forActiveProfile(allArchivedGames),
+  });
+});

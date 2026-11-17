@@ -282,7 +282,10 @@ const MyMoveCard = ({ card }) => {
       {/* cp lost hint */}
       {card.cpLost !== null && card.cpLost > 20 && (
         <p className="text-[11px] text-muted-foreground">
-          −{card.cpLost} cp vs engine best
+          {/* Mate scores are ~10000cp — a raw number means nothing there. */}
+          {card.cpLost >= 5000
+            ? "Allows / misses a forced mate"
+            : `−${card.cpLost} cp vs engine best`}
         </p>
       )}
 
@@ -1116,6 +1119,8 @@ const ChatPanel = ({
   onLearnWithAI,
   tokenStats,
   showEngineLines = true,
+  collapsed = false,
+  onToggleCollapsed,
 }) => {
   const [input, setInput] = useState("");
   const messagesEndReference = useRef(null);
@@ -1128,6 +1133,8 @@ const ChatPanel = ({
    */
   const handleTabClick = (tab) => {
     onCoachModeChange?.(tab);
+    // Picking a tab while collapsed means "show me this" — expand.
+    if (collapsed) onToggleCollapsed?.();
   };
 
   useEffect(() => {
@@ -1188,7 +1195,9 @@ const ChatPanel = ({
     : null;
 
   return (
-    <div className="flex flex-col h-full border-l border-border bg-card">
+    <div
+      className={`flex flex-col border-l border-border bg-card ${collapsed ? "" : "h-full"}`}
+    >
       {/* Glossary modal */}
       <GlossaryDialog
         open={glossaryOpen}
@@ -1197,6 +1206,19 @@ const ChatPanel = ({
 
       {/* Tab bar */}
       <div className="flex items-center border-b border-border">
+        {onToggleCollapsed && (
+          <button
+            onClick={onToggleCollapsed}
+            title={collapsed ? "Expand" : "Collapse"}
+            className="shrink-0 ml-2 p-1 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors"
+          >
+            {collapsed ? (
+              <ChevronRight className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronDown className="h-3.5 w-3.5" />
+            )}
+          </button>
+        )}
         <div className="flex flex-1">
           {tabs.map(({ id, icon: Icon, label, iconCls }) => {
             const isActive = activeTab === id;
@@ -1234,146 +1256,152 @@ const ChatPanel = ({
         </button>
       </div>
 
-      {/* Messages area */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {visibleMessages.length === 0 && (
-          <div className="flex flex-col items-center justify-center h-full text-center text-muted-foreground">
-            {activeTab === "engine" ? (
-              <>
-                <Cpu className="h-10 w-10 mb-3 opacity-20 text-cyan-400" />
-                <p className="text-sm">Stockfish Engine Coach</p>
-                <p className="text-xs mt-1">
-                  {isLiveMode
-                    ? "Live analysis is on — analysis appears after each move."
-                    : "Use the buttons below to analyze the position."}
-                </p>
-              </>
-            ) : (
-              <>
-                <Bot className="h-10 w-10 mb-3 opacity-30" />
-                <p className="text-sm">AI Coach</p>
-                <p className="text-xs mt-1">
-                  Ask me anything about the position!
-                </p>
-              </>
+      {!collapsed && (
+        <>
+          {/* Messages area */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-4">
+            {visibleMessages.length === 0 && (
+              <div className="flex flex-col items-center justify-center h-full text-center text-muted-foreground">
+                {activeTab === "engine" ? (
+                  <>
+                    <Cpu className="h-10 w-10 mb-3 opacity-20 text-cyan-400" />
+                    <p className="text-sm">Stockfish Engine Coach</p>
+                    <p className="text-xs mt-1">
+                      {isLiveMode
+                        ? "Live analysis is on — analysis appears after each move."
+                        : "Use the buttons below to analyze the position."}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <Bot className="h-10 w-10 mb-3 opacity-30" />
+                    <p className="text-sm">AI Coach</p>
+                    <p className="text-xs mt-1">
+                      Ask me anything about the position!
+                    </p>
+                  </>
+                )}
+              </div>
             )}
-          </div>
-        )}
 
-        {visibleMessages.map((message, index) => (
-          <MessageBubble
-            key={index}
-            msg={message}
-            onAskAI={onAskAI}
-            onLearnWithAI={onLearnWithAI}
-            showEngineLines={showEngineLines}
-          />
-        ))}
+            {visibleMessages.map((message, index) => (
+              <MessageBubble
+                key={index}
+                msg={message}
+                onAskAI={onAskAI}
+                onLearnWithAI={onLearnWithAI}
+                showEngineLines={showEngineLines}
+              />
+            ))}
 
-        {isLoading && (
-          <div className="flex gap-2.5 justify-start">
-            <div
-              className={`shrink-0 h-7 w-7 rounded-full flex items-center justify-center
+            {isLoading && (
+              <div className="flex gap-2.5 justify-start">
+                <div
+                  className={`shrink-0 h-7 w-7 rounded-full flex items-center justify-center
               ${activeTab === "engine" ? "bg-cyan-500/15" : "bg-primary/10"}`}
-            >
-              {activeTab === "engine" ? (
-                <Cpu className="h-3.5 w-3.5 text-cyan-400" />
-              ) : (
-                <Bot className="h-3.5 w-3.5 text-primary" />
-              )}
-            </div>
-            <div className="bg-secondary rounded-lg px-3 py-2 text-sm text-muted-foreground flex items-center gap-2">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              {activeTab === "engine" ? "Calculating…" : "Thinking…"}
-            </div>
-          </div>
-        )}
+                >
+                  {activeTab === "engine" ? (
+                    <Cpu className="h-3.5 w-3.5 text-cyan-400" />
+                  ) : (
+                    <Bot className="h-3.5 w-3.5 text-primary" />
+                  )}
+                </div>
+                <div className="bg-secondary rounded-lg px-3 py-2 text-sm text-muted-foreground flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  {activeTab === "engine" ? "Calculating…" : "Thinking…"}
+                </div>
+              </div>
+            )}
 
-        <div ref={messagesEndReference} />
-      </div>
-
-      {/* Bottom action area */}
-      {activeTab === "engine" ? (
-        <div className="p-3 border-t border-border space-y-2">
-          <div className="grid grid-cols-3 gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onEngineAnalyze}
-              disabled={isLoading}
-              className="flex flex-col h-auto py-2 gap-1 border-cyan-800/40 hover:bg-cyan-950/40 hover:border-cyan-600/60"
-            >
-              <Search className="h-4 w-4 text-cyan-400" />
-              <span className="text-[11px] text-cyan-300">Analyze</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onEngineBestMove}
-              disabled={isLoading}
-              className="flex flex-col h-auto py-2 gap-1 border-cyan-800/40 hover:bg-cyan-950/40 hover:border-cyan-600/60"
-            >
-              <Lightbulb className="h-4 w-4 text-cyan-400" />
-              <span className="text-[11px] text-cyan-300">Best Move</span>
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={onEngineHint}
-              disabled={isLoading}
-              className="flex flex-col h-auto py-2 gap-1 border-cyan-800/40 hover:bg-cyan-950/40 hover:border-cyan-600/60"
-            >
-              <Crosshair className="h-4 w-4 text-cyan-400" />
-              <span className="text-[11px] text-cyan-300">Hint</span>
-            </Button>
+            <div ref={messagesEndReference} />
           </div>
-          {/* Think Like a GM — full-width premium button */}
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onThinkLikeGM}
-            disabled={isLoading}
-            className="w-full flex items-center justify-center gap-2 py-2 border-amber-700/40 bg-amber-950/20 hover:bg-amber-950/40 hover:border-amber-600/60 text-amber-300"
-          >
-            <Crown className="h-4 w-4 text-amber-400" />
-            <span className="text-[11px] font-semibold">Think Like a GM</span>
-          </Button>
-        </div>
-      ) : (
-        <div className="p-3 border-t border-border">
-          <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-            <div className="flex items-center gap-2">
-              <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/50 px-2 py-0.5">
-                <BrainCircuit className="h-3 w-3" />
-                <span>Context {contextLabel || "0 / 6k"}</span>
-              </span>
-              {tokenStats?.summaryEnabled && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
-                  <Sparkles className="h-3 w-3" />
-                  <span>Summary on</span>
+
+          {/* Bottom action area */}
+          {activeTab === "engine" ? (
+            <div className="p-3 border-t border-border space-y-2">
+              <div className="grid grid-cols-3 gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onEngineAnalyze}
+                  disabled={isLoading}
+                  className="flex flex-col h-auto py-2 gap-1 border-cyan-800/40 hover:bg-cyan-950/40 hover:border-cyan-600/60"
+                >
+                  <Search className="h-4 w-4 text-cyan-400" />
+                  <span className="text-[11px] text-cyan-300">Analyze</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onEngineBestMove}
+                  disabled={isLoading}
+                  className="flex flex-col h-auto py-2 gap-1 border-cyan-800/40 hover:bg-cyan-950/40 hover:border-cyan-600/60"
+                >
+                  <Lightbulb className="h-4 w-4 text-cyan-400" />
+                  <span className="text-[11px] text-cyan-300">Best Move</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={onEngineHint}
+                  disabled={isLoading}
+                  className="flex flex-col h-auto py-2 gap-1 border-cyan-800/40 hover:bg-cyan-950/40 hover:border-cyan-600/60"
+                >
+                  <Crosshair className="h-4 w-4 text-cyan-400" />
+                  <span className="text-[11px] text-cyan-300">Hint</span>
+                </Button>
+              </div>
+              {/* Think Like a GM — full-width premium button */}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onThinkLikeGM}
+                disabled={isLoading}
+                className="w-full flex items-center justify-center gap-2 py-2 border-amber-700/40 bg-amber-950/20 hover:bg-amber-950/40 hover:border-amber-600/60 text-amber-300"
+              >
+                <Crown className="h-4 w-4 text-amber-400" />
+                <span className="text-[11px] font-semibold">
+                  Think Like a GM
                 </span>
-              )}
+              </Button>
             </div>
-            <span>{tokenStats?.isApproximate ? "approx" : "exact"}</span>
-          </div>
-          <div className="flex gap-2">
-            <Input
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Ask your AI coach…"
-              disabled={isLoading}
-              className="flex-1"
-            />
-            <Button
-              size="icon"
-              onClick={handleSend}
-              disabled={isLoading || !input.trim()}
-            >
-              <Send className="h-4 w-4" />
-            </Button>
-          </div>
-        </div>
+          ) : (
+            <div className="p-3 border-t border-border">
+              <div className="mb-2 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-secondary/50 px-2 py-0.5">
+                    <BrainCircuit className="h-3 w-3" />
+                    <span>Context {contextLabel || "0 / 6k"}</span>
+                  </span>
+                  {tokenStats?.summaryEnabled && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-300">
+                      <Sparkles className="h-3 w-3" />
+                      <span>Summary on</span>
+                    </span>
+                  )}
+                </div>
+                <span>{tokenStats?.isApproximate ? "approx" : "exact"}</span>
+              </div>
+              <div className="flex gap-2">
+                <Input
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={handleKeyDown}
+                  placeholder="Ask your AI coach…"
+                  disabled={isLoading}
+                  className="flex-1"
+                />
+                <Button
+                  size="icon"
+                  onClick={handleSend}
+                  disabled={isLoading || !input.trim()}
+                >
+                  <Send className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

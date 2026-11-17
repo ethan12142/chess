@@ -1,3 +1,6 @@
+import { Loader2, Sparkles } from "lucide-react";
+import { useMemo, useState } from "react";
+
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -5,6 +8,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  getApiKey,
+  getGoogleApiKey,
+  getGoogleModel,
+  getModel,
+  getProvider,
+} from "@/hooks/use-ai-chat";
+import { buildGameStory } from "@/lib/game-story";
+import { polishGameSummary } from "@/lib/game-summary-ai";
 
 const QUALITY_ORDER = [
   "Brilliant",
@@ -225,6 +237,132 @@ const QualityRow = ({ label, count, emoji, color, total }) => {
   );
 };
 
+// ── Game summary ──────────────────────────────────────────────────────────────
+const GameSummary = ({ story, finalFen }) => {
+  // AI rewrite, remembered per story so a new report starts from the template.
+  const [polished, setPolished] = useState({ story: null, text: "" });
+  const [isPolishing, setIsPolishing] = useState(false);
+  const [error, setError] = useState("");
+
+  const aiText = polished.story === story ? polished.text : "";
+
+  const handlePolish = async () => {
+    const provider = getProvider();
+    const apiKey = provider === "google" ? getGoogleApiKey() : getApiKey();
+    if (!apiKey) {
+      setError(
+        "請先在 Settings 設定 AI API key。（Set an AI API key in Settings first.）",
+      );
+      return;
+    }
+    setIsPolishing(true);
+    setError("");
+    try {
+      const text = await polishGameSummary({
+        story,
+        provider,
+        apiKey,
+        model: provider === "google" ? getGoogleModel() : getModel(),
+        fen: finalFen,
+      });
+      setPolished({ story, text });
+    } catch (polishError) {
+      setError(polishError.message || "AI request failed.");
+    } finally {
+      setIsPolishing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center gap-2">
+        <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
+          📝 本局總結 Game Summary
+        </p>
+        <button
+          onClick={
+            aiText ? () => setPolished({ story: null, text: "" }) : handlePolish
+          }
+          disabled={isPolishing}
+          className="ml-auto flex items-center gap-1 text-[10px] text-primary hover:underline disabled:opacity-60"
+        >
+          {isPolishing ? (
+            <Loader2 className="w-3 h-3 animate-spin" />
+          ) : (
+            <Sparkles className="w-3 h-3" />
+          )}
+          {aiText ? "顯示原始版本" : isPolishing ? "AI 撰寫中…" : "AI 潤飾"}
+        </button>
+      </div>
+      <blockquote className="border-l-2 border-primary pl-3 text-sm leading-relaxed text-foreground">
+        {aiText || story.summary.zh}
+      </blockquote>
+      {!aiText && (
+        <details className="text-xs text-muted-foreground pl-3">
+          <summary className="cursor-pointer select-none">English</summary>
+          <p className="mt-1 leading-relaxed">{story.summary.en}</p>
+        </details>
+      )}
+      {error && <p className="text-xs text-red-400 pl-3">{error}</p>}
+    </div>
+  );
+};
+
+// ── Turning points ────────────────────────────────────────────────────────────
+const TurningPoints = ({ turningPoints, onJump }) => {
+  if (!turningPoints.length) return null;
+  return (
+    <div className="space-y-2">
+      <p className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">
+        🎯 關鍵轉折點 Turning Points
+      </p>
+      {turningPoints.map((tp, order) => (
+        <div
+          key={tp.moveIndex}
+          className="border border-orange-500/30 rounded-lg p-3 bg-orange-500/5 flex gap-3"
+        >
+          <span className="shrink-0 w-5 h-5 rounded-full bg-orange-500 text-white text-[11px] font-bold flex items-center justify-center">
+            {order + 1}
+          </span>
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="text-sm">
+              <span className="font-bold text-orange-400">{tp.label}</span>
+              <span className="text-muted-foreground">
+                {" "}
+                · {tp.side === "w" ? "白方" : "黑方"} · {tp.qualityEmoji}{" "}
+                {tp.quality}
+              </span>
+              <span className="float-right text-xs tabular-nums text-muted-foreground">
+                勝率 {tp.winBefore}% → {tp.winAfter}%
+              </span>
+            </p>
+            {tp.reason && (
+              <p className="text-xs text-foreground/90">{tp.reason.zh}</p>
+            )}
+            <p className="text-xs text-muted-foreground">
+              之後{tp.outcome.zh}
+              {tp.bestSan && (
+                <>
+                  {"，更好的是 "}
+                  <span className="text-green-400 font-semibold">
+                    {tp.bestSan}
+                  </span>
+                </>
+              )}
+            </p>
+            <button
+              onClick={() => onJump(tp.moveIndex - 1)}
+              className="text-[10px] text-primary underline underline-offset-2"
+            >
+              跳到這步之前的局面 Jump to position →
+            </button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
 // ── Main Dialog ───────────────────────────────────────────────────────────────
 /**
  *
@@ -237,10 +375,14 @@ export default function GameReportDialog({
   onJumpToMove,
   onReviewBlunders,
 }) {
+  const story = useMemo(
+    () => (report ? buildGameStory(report, moveHistory) : null),
+    [report, moveHistory],
+  );
+
   if (!report) return null;
 
-  const { white, black, evalHistory, criticalMoveIdx, moveSummary, blunders } =
-    report;
+  const { white, black, evalHistory, moveSummary, blunders } = report;
 
   const whiteTotalMoves = moveHistory.filter(
     (_, index) => index % 2 === 0,
@@ -248,8 +390,10 @@ export default function GameReportDialog({
   const blackTotalMoves = moveHistory.filter(
     (_, index) => index % 2 !== 0,
   ).length;
-  const criticalMove =
-    criticalMoveIdx >= 0 ? moveSummary[criticalMoveIdx] : null;
+  const jumpTo = (index) => {
+    onJumpToMove && onJumpToMove(index);
+    onOpenChange(false);
+  };
 
   const QUALITY_META = {
     Brilliant: { emoji: "💎", bar: "#06b6d4" },
@@ -271,6 +415,10 @@ export default function GameReportDialog({
             </span>
           </DialogTitle>
         </DialogHeader>
+
+        {story && (
+          <GameSummary story={story} finalFen={moveSummary.at(-1)?.fen} />
+        )}
 
         {/* Accuracy rings */}
         <div className="flex justify-around py-2">
@@ -323,50 +471,10 @@ export default function GameReportDialog({
         </div>
 
         {/* Evaluation graph */}
-        <EvalGraph
-          evalHistory={evalHistory}
-          onJumpToMove={(index) => {
-            onJumpToMove && onJumpToMove(index);
-            onOpenChange(false);
-          }}
-        />
+        <EvalGraph evalHistory={evalHistory} onJumpToMove={jumpTo} />
 
-        {/* Critical moment */}
-        {criticalMove && (
-          <div className="border border-orange-500/30 rounded-lg p-3 bg-orange-500/5">
-            <p className="text-[10px] font-semibold uppercase tracking-widest text-orange-400 mb-1">
-              🎯 Critical Moment
-            </p>
-            <p className="text-sm text-foreground">
-              <span className="font-bold text-orange-400">
-                Move {criticalMove.moveNum}
-                {criticalMove.side === "w" ? "." : "..."} {criticalMove.san}
-              </span>{" "}
-              — {criticalMove.qualityEmoji} {criticalMove.quality}
-              {criticalMove.cpLost && (
-                <span className="text-muted-foreground ml-1">
-                  (−{criticalMove.cpLost} cp)
-                </span>
-              )}
-            </p>
-            {criticalMove.bestSan && (
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Better was{" "}
-                <span className="text-green-400 font-semibold">
-                  {criticalMove.bestSan}
-                </span>
-              </p>
-            )}
-            <button
-              onClick={() => {
-                onJumpToMove && onJumpToMove(criticalMoveIdx - 1);
-                onOpenChange(false);
-              }}
-              className="mt-1 text-[10px] text-primary underline underline-offset-2"
-            >
-              Jump to this position →
-            </button>
-          </div>
+        {story && (
+          <TurningPoints turningPoints={story.turningPoints} onJump={jumpTo} />
         )}
 
         {/* Footer buttons */}

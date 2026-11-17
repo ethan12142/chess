@@ -1,8 +1,9 @@
-import { X, Swords, RefreshCw, Trash2, Play } from "lucide-react";
+import { X, Swords, RefreshCw, Trash2, Play, Target } from "lucide-react";
 import { useState, useEffect, useCallback, useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
-import { toQuiz } from "@/lib/tactics-notebook";
+import { TIME_CLASS_LABELS } from "@/lib/archive-view";
+import { isDue, toQuiz } from "@/lib/tactics-notebook";
 import useTacticsNotebookStore from "@/store/use-tactics-notebook-store";
 
 const THEME_LABELS = {
@@ -16,14 +17,33 @@ const THEME_LABELS = {
 const THEME_ORDER = ["fork", "pin", "skewer", "hanging", "checkmate"];
 
 // ── Single tactic card row ───────────────────────────────────────────────────
-const TacticCardRow = ({ card, onPractice, onDelete }) => (
+const TacticCardRow = ({ card, onPractice, onSpar, onDelete }) => (
   <div className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-secondary/40 hover:bg-secondary/70 border border-border/50 transition-colors group">
     <div className="flex-1 min-w-0">
-      <div className="text-sm font-medium text-foreground truncate">
+      <div className="text-sm font-medium text-foreground truncate flex items-center gap-1.5">
         {card.gameLabel} · #{card.moveNum}
+        {isDue(card) && (
+          <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-orange-500/15 text-orange-400 border border-orange-500/30">
+            {(card.reviewCount ?? 0) > 0 ? "複習 Due" : "新 New"}
+          </span>
+        )}
       </div>
-      <div className="text-xs text-muted-foreground mt-0.5 truncate">
-        {card.categoryLabel}
+      <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1.5 min-w-0">
+        <span className="truncate">{card.categoryLabel}</span>
+        {card.timeClass && (
+          <span className="shrink-0">
+            · {TIME_CLASS_LABELS[card.timeClass]}
+            {card.timeControl && ` ${card.timeControl}`}
+          </span>
+        )}
+        {card.timePressure && (
+          <span
+            className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/30"
+            title="這步是在時間不足時下的"
+          >
+            ⏱ 時間不足
+          </span>
+        )}
       </div>
     </div>
     <div className="flex items-center gap-1 shrink-0">
@@ -36,6 +56,18 @@ const TacticCardRow = ({ card, onPractice, onDelete }) => (
         <Play className="h-3.5 w-3.5" />
         練習
       </Button>
+      {onSpar && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => onSpar(card)}
+          title="從這盤棋失誤前兩步開始，和 Stockfish 下下去"
+          className="h-7 px-2 text-xs gap-1 text-primary hover:text-primary"
+        >
+          <Target className="h-3.5 w-3.5" />
+          陪練
+        </Button>
+      )}
       <Button
         variant="ghost"
         size="sm"
@@ -52,7 +84,12 @@ const TacticCardRow = ({ card, onPractice, onDelete }) => (
 /**
  *
  */
-export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
+export default function TacticsNotebookDialog({
+  open,
+  onClose,
+  onPractice,
+  onSpar,
+}) {
   const {
     tacticCards,
     fetchTacticCards,
@@ -62,38 +99,91 @@ export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
   const [rebuilding, setRebuilding] = useState(false);
   const [rebuildMessage, setRebuildMessage] = useState("");
   const [activeTheme, setActiveTheme] = useState(null);
+  const [activeTimeClass, setActiveTimeClass] = useState(null);
+  const [hideTimePressure, setHideTimePressure] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
-    fetchTacticCards();
-  }, [open, fetchTacticCards]);
-
-  const countsByTheme = useMemo(() => {
-    const counts = {};
-    for (const card of tacticCards) {
-      counts[card.puzzleTheme] = (counts[card.puzzleTheme] || 0) + 1;
-    }
-    return counts;
-  }, [tacticCards]);
-
-  const filteredCards = useMemo(
-    () =>
-      activeTheme
-        ? tacticCards.filter((c) => c.puzzleTheme === activeTheme)
-        : tacticCards,
-    [tacticCards, activeTheme],
-  );
-
+  // Re-extract on every open: it only re-reads stored analysis (no engine),
+  // keeps practice progress, and guarantees the notebook matches the
+  // archive and the player's current accounts.
   const handleRebuild = useCallback(async () => {
     setRebuilding(true);
-    setRebuildMessage("");
     try {
-      const count = await rebuildFromArchive();
-      setRebuildMessage(`已擷取 ${count} 道戰術題。`);
+      const { count, games, unmatchedGames, guessed } =
+        await rebuildFromArchive();
+      const parts = [`從 ${games} 盤棋整理出 ${count} 道你自己的失誤題`];
+      if (guessed) parts.push(`目前把 ${guessed} 當作你的帳號`);
+      if (unmatchedGames > 0) {
+        parts.push(
+          `${unmatchedGames} 盤棋找不到你的帳號，已略過（可在「管理使用者與帳號」加入帳號）`,
+        );
+      }
+      setRebuildMessage(`${parts.join("；")}。`);
     } finally {
       setRebuilding(false);
     }
   }, [rebuildFromArchive]);
+
+  useEffect(() => {
+    if (!open) return;
+    fetchTacticCards();
+    handleRebuild();
+  }, [open, fetchTacticCards, handleRebuild]);
+
+  const timeClassCounts = useMemo(() => {
+    const counts = {};
+    for (const card of tacticCards) {
+      if (card.timeClass) {
+        counts[card.timeClass] = (counts[card.timeClass] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [tacticCards]);
+  const pressureCount = useMemo(
+    () => tacticCards.filter((c) => c.timePressure).length,
+    [tacticCards],
+  );
+
+  // Time filters narrow the pool first; the theme chips count within it.
+  const timeScopedCards = useMemo(
+    () =>
+      tacticCards.filter(
+        (c) =>
+          (!activeTimeClass || c.timeClass === activeTimeClass) &&
+          (!hideTimePressure || !c.timePressure),
+      ),
+    [tacticCards, activeTimeClass, hideTimePressure],
+  );
+
+  const countsByTheme = useMemo(() => {
+    const counts = {};
+    for (const card of timeScopedCards) {
+      counts[card.puzzleTheme] = (counts[card.puzzleTheme] || 0) + 1;
+    }
+    return counts;
+  }, [timeScopedCards]);
+
+  const filteredCards = useMemo(
+    () =>
+      activeTheme
+        ? timeScopedCards.filter((c) => c.puzzleTheme === activeTheme)
+        : timeScopedCards,
+    [timeScopedCards, activeTheme],
+  );
+
+  // Due cards surface first within each filter — that's what's most worth
+  // the player's time right now, ahead of ones already fresh in memory.
+  const sortedFilteredCards = useMemo(
+    () =>
+      [...filteredCards].sort(
+        (a, b) => (isDue(b) ? 1 : 0) - (isDue(a) ? 1 : 0),
+      ),
+    [filteredCards],
+  );
+
+  const dueCards = useMemo(
+    () => tacticCards.filter((c) => isDue(c)),
+    [tacticCards],
+  );
 
   const handleDelete = useCallback(
     async (id) => {
@@ -110,6 +200,11 @@ export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
   const handlePracticeAll = useCallback(
     () => onPractice(filteredCards.map(toQuiz)),
     [onPractice, filteredCards],
+  );
+
+  const handlePracticeDue = useCallback(
+    () => onPractice(dueCards.map(toQuiz)),
+    [onPractice, dueCards],
   );
 
   if (!open) return null;
@@ -148,7 +243,7 @@ export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
             <RefreshCw
               className={`h-3.5 w-3.5 ${rebuilding ? "animate-spin" : ""}`}
             />
-            {rebuilding ? "擷取中…" : "重新擷取全部 Re-extract All"}
+            {rebuilding ? "整理中…" : "重新整理 Refresh"}
           </Button>
           {rebuildMessage && (
             <p className="text-[11px] text-primary -mt-2">{rebuildMessage}</p>
@@ -158,11 +253,65 @@ export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
             <div className="text-center py-8 text-sm text-muted-foreground">
               <Swords className="h-8 w-8 mx-auto mb-2 opacity-30" />
               尚無戰術題。
-              <br />
-              請先在 Game Archive 匯入棋局，再按上方「重新擷取全部」。
+              <br />在 Game Archive
+              匯入你的棋局，並在「管理使用者與帳號」加入你的帳號，這裡就會自動出現你自己的失誤題。
             </div>
           ) : (
             <>
+              {/* Time-control filter: blitz mistakes are often just the
+                  clock, so let them be separated from slower games. */}
+              {(Object.keys(timeClassCounts).length > 1 ||
+                pressureCount > 0) && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {Object.keys(timeClassCounts).length > 1 && (
+                    <>
+                      <button
+                        onClick={() => setActiveTimeClass(null)}
+                        className={`px-2 py-1 rounded text-[11px] border transition-colors ${
+                          activeTimeClass === null
+                            ? "bg-primary text-primary-foreground border-primary"
+                            : "bg-secondary hover:bg-secondary/70 text-foreground border-border"
+                        }`}
+                      >
+                        所有時制
+                      </button>
+                      {Object.keys(TIME_CLASS_LABELS)
+                        .filter((tc) => timeClassCounts[tc])
+                        .map((tc) => (
+                          <button
+                            key={tc}
+                            onClick={() =>
+                              setActiveTimeClass((current) =>
+                                current === tc ? null : tc,
+                              )
+                            }
+                            className={`px-2 py-1 rounded text-[11px] border transition-colors ${
+                              activeTimeClass === tc
+                                ? "bg-primary text-primary-foreground border-primary"
+                                : "bg-secondary hover:bg-secondary/70 text-foreground border-border"
+                            }`}
+                          >
+                            {TIME_CLASS_LABELS[tc]} {timeClassCounts[tc]}
+                          </button>
+                        ))}
+                    </>
+                  )}
+                  {pressureCount > 0 && (
+                    <button
+                      onClick={() => setHideTimePressure((v) => !v)}
+                      className={`px-2 py-1 rounded text-[11px] border transition-colors ${
+                        hideTimePressure
+                          ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                          : "bg-secondary hover:bg-secondary/70 text-foreground border-border"
+                      }`}
+                      title="時間不足時的失誤多半是趕時間，不一定是看不懂局面"
+                    >
+                      {hideTimePressure ? "✓ " : ""}隱藏時間不足 {pressureCount}
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Theme filter chips */}
               <div className="flex flex-wrap gap-1.5">
                 <button
@@ -173,7 +322,7 @@ export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
                       : "bg-secondary hover:bg-secondary/70 text-foreground border-border"
                   }`}
                 >
-                  全部 {tacticCards.length}
+                  全部 {timeScopedCards.length}
                 </button>
                 {THEME_ORDER.filter((theme) => countsByTheme[theme]).map(
                   (theme) => (
@@ -196,8 +345,20 @@ export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
                 )}
               </div>
 
+              {dueCards.length > 0 && (
+                <Button
+                  size="sm"
+                  onClick={handlePracticeDue}
+                  className="w-full gap-1.5 bg-orange-500 hover:bg-orange-600 text-white"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  複習到期題目 Practice Due ({dueCards.length})
+                </Button>
+              )}
+
               <Button
                 size="sm"
+                variant={dueCards.length > 0 ? "outline" : "default"}
                 onClick={handlePracticeAll}
                 className="w-full gap-1.5"
               >
@@ -206,11 +367,12 @@ export default function TacticsNotebookDialog({ open, onClose, onPractice }) {
               </Button>
 
               <div className="space-y-1.5">
-                {filteredCards.map((card) => (
+                {sortedFilteredCards.map((card) => (
                   <TacticCardRow
                     key={card.id}
                     card={card}
                     onPractice={handlePracticeCard}
+                    onSpar={onSpar}
                     onDelete={handleDelete}
                   />
                 ))}

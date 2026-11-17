@@ -44,6 +44,7 @@ export default function PuzzleMode({
   initialDifficulty = null,
   initialTheme = null,
   customQuizzes = null,
+  onQuizResult = null,
 }) {
   const [quizEntries, setQuizEntries] = useState(() => customQuizzes ?? []);
   const [catalogState, setCatalogState] = useState(() =>
@@ -64,6 +65,8 @@ export default function PuzzleMode({
   const [showPlayedInfo, setShowPlayedInfo] = useState(false);
   const [arrows, setArrows] = useState([]);
   const [lastMoveSquares, setLastMoveSquares] = useState({});
+  const lastMoveTimeoutReference = useRef(null);
+  useEffect(() => () => clearTimeout(lastMoveTimeoutReference.current), []);
   const engineTimeoutReference = useRef(null);
 
   useEffect(() => {
@@ -125,14 +128,33 @@ export default function PuzzleMode({
         const g = new Chess(nextPuzzle.fen);
         setPuzzle(nextPuzzle);
         setChess(g);
-        setFen(nextPuzzle.fen);
+        // Like Lichess: show the position before the opponent's last move,
+        // then play that move so the player sees what just happened.
+        const { lastMove } = nextPuzzle;
+        clearTimeout(lastMoveTimeoutReference.current);
+        if (lastMove?.preFen) {
+          setFen(lastMove.preFen);
+          lastMoveTimeoutReference.current = setTimeout(() => {
+            setFen(nextPuzzle.fen);
+            setLastMoveSquares({ [lastMove.from]: true, [lastMove.to]: true });
+          }, 600);
+        } else {
+          setFen(nextPuzzle.fen);
+        }
         setSolutionStep(0);
         setStatus("idle");
         setWrongMoves(0);
         setHintUsed(false);
         setShowPlayedInfo(false);
         setArrows([]);
-        setLastMoveSquares({});
+        setLastMoveSquares(
+          nextPuzzle.lastMove && !nextPuzzle.lastMove.preFen
+            ? {
+                [nextPuzzle.lastMove.from]: true,
+                [nextPuzzle.lastMove.to]: true,
+              }
+            : {},
+        );
       } catch (error) {
         if (cancelled) return;
         setLoadError(
@@ -205,6 +227,7 @@ export default function PuzzleMode({
           // Puzzle complete!
           setStatus("solved");
           setSessionStats((s) => ({ ...s, solved: s.solved + 1 }));
+          onQuizResult?.(puzzle.id, "correct");
         } else {
           setStatus("correct-step");
           // Engine plays next
@@ -221,7 +244,7 @@ export default function PuzzleMode({
       setTimeout(() => setStatus((s) => (s === "wrong" ? "idle" : s)), 1200);
       return false;
     },
-    [chess, puzzle, solutionStep, status, playEngineMove],
+    [chess, puzzle, solutionStep, status, playEngineMove, onQuizResult],
   );
 
   // ── Hint: highlight the from-square of the expected move ─────────────────
@@ -240,6 +263,7 @@ export default function PuzzleMode({
   const handleReveal = useCallback(() => {
     if (!puzzle || !chess) return;
     setSessionStats((s) => ({ ...s, failed: s.failed + 1 }));
+    onQuizResult?.(puzzle.id, "failed");
     // Play out remaining solution moves
     const g = chess;
     const newArrows = [];
@@ -259,7 +283,7 @@ export default function PuzzleMode({
     setLastMoveSquares({});
     setArrows(newArrows);
     setStatus("revealed");
-  }, [chess, puzzle, solutionStep]);
+  }, [chess, puzzle, solutionStep, onQuizResult]);
 
   // ── Navigate puzzles ──────────────────────────────────────────────────────
   const goNext = useCallback(() => {
@@ -322,7 +346,15 @@ export default function PuzzleMode({
   const progressPct = ((solutionStep / puzzle.solution.length) * 100).toFixed(
     0,
   );
-  const sideToMove = new Chess(fen).turn() === "w" ? "white" : "black";
+  // While the opponent's last move is being replayed the board briefly shows
+  // the position before it; the player is still the side to move.
+  const replayingLastMove = Boolean(
+    puzzle?.lastMove?.preFen && fen === puzzle.lastMove.preFen,
+  );
+  const sideToMove =
+    new Chess(replayingLastMove ? puzzle.fen : fen).turn() === "w"
+      ? "white"
+      : "black";
 
   // Total puzzles solved in the session
   const _totalDone = sessionStats.solved + sessionStats.failed;
@@ -356,7 +388,10 @@ export default function PuzzleMode({
                 onPieceDrop: ({ sourceSquare, targetSquare }) =>
                   handleDrop(sourceSquare, targetSquare),
                 boardOrientation: orientation,
-                allowDragging: status !== "solved" && status !== "revealed",
+                allowDragging:
+                  !replayingLastMove &&
+                  status !== "solved" &&
+                  status !== "revealed",
                 boardStyle: {
                   borderRadius: "6px",
                   boxShadow: "0 4px 24px #0008",
@@ -447,6 +482,14 @@ export default function PuzzleMode({
                   : "黑方走 Black to move"}
               </span>
             </div>
+            {puzzle.lastMove && (
+              <p className="text-xs text-foreground">
+                對手上一步：
+                <span className="font-mono font-semibold rounded bg-yellow-400/20 text-yellow-300 px-1.5 py-0.5">
+                  {puzzle.lastMove.label}
+                </span>
+              </p>
+            )}
             <p className="text-xs text-muted-foreground">
               {puzzle.description}
             </p>

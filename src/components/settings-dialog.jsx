@@ -11,6 +11,16 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import {
+  ANALYSIS_DEPTH_KEY,
+  ANALYSIS_DEPTHS,
+  getAnalysisDepth,
+} from "@/lib/analyzer";
+import {
+  COACH_LANGUAGE_KEY,
+  COACH_LANGUAGES,
+  getCoachLanguage,
+} from "@/lib/coach-language";
 import { GEMINI_MODELS } from "@/lib/google-ai";
 
 // ── Board Display toggle row (applies immediately, no Save button) ─────────
@@ -56,6 +66,8 @@ const SettingsDialog = ({
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
   const [elo, setElo] = useState("1000");
+  const [coachLanguage, setCoachLanguage] = useState(getCoachLanguage);
+  const [analysisDepth, setAnalysisDepth] = useState(getAnalysisDepth);
 
   useEffect(() => {
     if (!open) return;
@@ -67,6 +79,8 @@ const SettingsDialog = ({
     setOpenaiApiKey(localStorage.getItem("chess-coach-api-key") || "");
     setOpenaiModel(localStorage.getItem("chess-coach-model") || "gpt-4o-mini");
     setElo(localStorage.getItem("chess-coach-elo") || "1000");
+    setCoachLanguage(getCoachLanguage());
+    setAnalysisDepth(getAnalysisDepth());
   }, [open]);
 
   /**
@@ -80,6 +94,8 @@ const SettingsDialog = ({
     localStorage.setItem("chess-coach-api-key", openaiApiKey);
     localStorage.setItem("chess-coach-model", openaiModel);
     localStorage.setItem("chess-coach-elo", String(parsedElo));
+    localStorage.setItem(COACH_LANGUAGE_KEY, coachLanguage);
+    localStorage.setItem(ANALYSIS_DEPTH_KEY, String(analysisDepth));
     onOpenChange(false);
   };
 
@@ -87,14 +103,16 @@ const SettingsDialog = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      {/* Scrolls on short screens; Save stays pinned at the bottom. */}
+      <DialogContent className="max-h-[90vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <Key className="h-4 w-4" />
             Settings
           </DialogTitle>
           <DialogDescription>
-            Configure your AI coach. API keys are stored only in your browser.
+            Board display, analysis depth, and optional AI. API keys are stored
+            only in your browser.
           </DialogDescription>
         </DialogHeader>
 
@@ -134,6 +152,33 @@ const SettingsDialog = ({
             />
           </div>
 
+          {/* AI coach language */}
+          <div className="space-y-2">
+            <label className="text-sm font-medium">
+              AI 教練語言 Coach Language
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              {COACH_LANGUAGES.map(({ value, label }) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setCoachLanguage(value)}
+                  className={`rounded-md border px-2 py-2 text-sm font-medium transition-colors ${
+                    coachLanguage === value
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border hover:bg-secondary"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              AI 回答、Think Like a GM
+              都用這個語言；棋步仍用標準記譜（Nf3、O-O）。
+            </p>
+          </div>
+
           {/* ELO Rating */}
           <div className="space-y-2">
             <label className="text-sm font-medium">Your ELO Rating</label>
@@ -147,6 +192,51 @@ const SettingsDialog = ({
             />
             <p className="text-xs text-muted-foreground">
               Used to tailor coaching depth and vocabulary to your level.
+            </p>
+          </div>
+
+          {/* Post-game analysis depth */}
+          <div className="space-y-2">
+            <label className="text-sm font-medium">
+              分析深度 Analysis Depth
+            </label>
+            <div className="grid grid-cols-4 gap-2">
+              {ANALYSIS_DEPTHS.map(({ depth, label }) => (
+                <button
+                  key={depth}
+                  type="button"
+                  onClick={() => setAnalysisDepth(depth)}
+                  className={`rounded-md border px-2 py-2 text-sm font-medium transition-colors ${
+                    analysisDepth === depth
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-input bg-transparent hover:bg-accent"
+                  }`}
+                >
+                  {label}
+                  <span className="block text-[10px] font-normal opacity-80">
+                    depth {depth}
+                  </span>
+                </button>
+              ))}
+            </div>
+            <p className="text-xs text-muted-foreground">
+              {ANALYSIS_DEPTHS.find((d) => d.depth === analysisDepth)?.hint}.
+              Used for the post-game report and Game Archive imports.
+            </p>
+          </div>
+
+          {/* AI features are optional — everything else runs locally. */}
+          <div className="rounded-md border border-dashed border-border px-3 py-2 space-y-1">
+            <p className="text-sm font-medium">
+              AI 功能（選用）
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                不填 key 也能正常使用
+              </span>
+            </p>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              引擎分析、局面觀、分析報告、失誤標記、殘局庫都在瀏覽器裡計算，不需要
+              API key。填了 key 才會多出：報告的「AI 潤飾」、AI Coach
+              聊天、Think Like a GM 的 AI 講解。
             </p>
           </div>
 
@@ -246,7 +336,7 @@ const SettingsDialog = ({
           )}
 
           {/* Actions */}
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="sticky -bottom-6 -mx-6 -mb-6 flex justify-end gap-2 border-t border-border bg-background px-6 py-3">
             <Button variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>

@@ -128,6 +128,29 @@ const CapturedRow = ({ totalPts, adv }) => (
   </div>
 );
 
+// Lichess-style green circle for a right-clicked square.
+const CIRCLE_MARK = {
+  backgroundImage:
+    "radial-gradient(circle, transparent 0 58%, rgba(21, 120, 27, 0.85) 59% 68%, transparent 69%)",
+};
+
+// ── Player name next to each side of the board ──
+const PlayerLabel = ({ color, player }) => (
+  <span className="flex items-center gap-1.5 text-sm min-w-0">
+    <span
+      className={`h-3 w-3 rounded-sm shrink-0 ring-1 ${color === "w" ? "bg-zinc-50 ring-zinc-400" : "bg-zinc-900 ring-zinc-500"}`}
+    />
+    <span className="font-semibold text-foreground truncate max-w-[180px]">
+      {player?.name || (color === "w" ? "White" : "Black")}
+    </span>
+    {player?.elo && (
+      <span className="text-xs text-muted-foreground tabular-nums">
+        ({player.elo})
+      </span>
+    )}
+  </span>
+);
+
 /**
  *
  */
@@ -144,6 +167,7 @@ const BoardPanel = ({
   isReviewMode = false,
   premove = null,
   onCancelPremove = null,
+  playerNames = null, // { w: { name, elo }, b: { name, elo } }
 }) => {
   const containerReference = useRef(null);
   const [boardWidth, setBoardWidth] = useState(400);
@@ -344,16 +368,27 @@ const BoardPanel = ({
   /**
    *
    */
-  const onSquareRightClick = ({ square }) => {
-    const color = "rgba(0, 0, 255, 0.4)";
+  // ── Right-click marks, Lichess-style ──
+  // A right click that starts and ends on the same square toggles a green
+  // circle; a right drag is an arrow (drawn by react-chessboard). Decided
+  // on mouse-up ourselves because the library's onSquareRightClick fires on
+  // contextmenu — at mouse-down on macOS — so it also marked every arrow's
+  // starting square.
+  const rightDownSquareReference = useRef(null);
+  const onSquareMouseDown = ({ square }, event) => {
+    if (event?.button === 0) setRightClickedSquares({}); // left click wipes marks
+    if (event?.button === 2) rightDownSquareReference.current = square;
+  };
+  const onSquareMouseUp = ({ square }, event) => {
+    if (event?.button !== 2) return;
+    const startedHere = rightDownSquareReference.current === square;
+    rightDownSquareReference.current = null;
+    if (!startedHere) return;
     setRightClickedSquares((previous) => {
-      const newSquares = { ...previous };
-      if (newSquares[square]?.backgroundColor === color) {
-        delete newSquares[square];
-      } else {
-        newSquares[square] = { backgroundColor: color };
-      }
-      return newSquares;
+      const next = { ...previous };
+      if (next[square]) delete next[square];
+      else next[square] = CIRCLE_MARK;
+      return next;
     });
   };
 
@@ -397,7 +432,10 @@ const BoardPanel = ({
     Object.assign(styles, optionSquares);
 
     // Right-click highlights
-    Object.assign(styles, rightClickedSquares);
+    // Merge so a circle keeps the square's other highlight (e.g. last move).
+    for (const [square, mark] of Object.entries(rightClickedSquares)) {
+      styles[square] = { ...styles[square], ...mark };
+    }
 
     // Premove highlight — cyan/teal
     if (premove) {
@@ -476,9 +514,10 @@ const BoardPanel = ({
                 : "bg-muted-foreground/30"
             }`}
           />
-          <span className="text-xs text-muted-foreground">
-            {boardOrientation === "white" ? "Black" : "White"}
-          </span>
+          <PlayerLabel
+            color={boardOrientation === "white" ? "b" : "w"}
+            player={playerNames?.[boardOrientation === "white" ? "b" : "w"]}
+          />
         </div>
       </div>
 
@@ -530,7 +569,11 @@ const BoardPanel = ({
               isAIThinking || isReviewMode
                 ? () => {}
                 : ({ square }) => onSquareClick({ square }),
-            onSquareRightClick,
+            // Like Lichess: left click anywhere wipes the user's drawings
+            // (arrows via clearArrowsOnClick, circles via onSquareMouseDown).
+            // These run in review mode too, unlike onSquareClick above.
+            onSquareMouseDown,
+            onSquareMouseUp,
             onPieceDrag,
             boardOrientation,
             animationDurationInMs: 200,
@@ -542,9 +585,11 @@ const BoardPanel = ({
             squareStyles,
             dropSquareStyle: { boxShadow: "inset 0 0 1px 6px rgba(0,0,0,.1)" },
             showNotation: true,
+            // Engine/suggestion arrows come in via `arrows`; the library only
+            // clears the user's own drawn arrows on these events.
             arrows,
-            clearArrowsOnPositionChange: false,
-            clearArrowsOnClick: false,
+            clearArrowsOnPositionChange: true,
+            clearArrowsOnClick: true,
           }}
         />
       </div>
@@ -576,9 +621,10 @@ const BoardPanel = ({
                 : "bg-muted-foreground/30"
             }`}
           />
-          <span className="text-xs text-muted-foreground">
-            {boardOrientation === "white" ? "White" : "Black"}
-          </span>
+          <PlayerLabel
+            color={boardOrientation === "white" ? "w" : "b"}
+            player={playerNames?.[boardOrientation === "white" ? "w" : "b"]}
+          />
         </div>
       </div>
     </div>

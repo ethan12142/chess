@@ -1,8 +1,15 @@
 import { Chess } from "chess.js";
 import { useRef, useCallback } from "react";
 
+import {
+  getApiKey,
+  getGoogleApiKey,
+  getGoogleModel,
+  getModel,
+  getProvider,
+} from "@/hooks/use-ai-chat";
 import { getGMThoughtProcess } from "@/lib/ai";
-import { analyzeFullGame } from "@/lib/analyzer";
+import { analyzeFullGame, getAnalysisDepth } from "@/lib/analyzer";
 import {
   buildAnalysisMessage,
   buildBestMoveCard,
@@ -219,6 +226,22 @@ const buildGMMarkdownFromEngine = (
  * - manual analyze / best-move / hint requests
  * - post-game full analysis
  */
+/**
+ * Stockfish scores are from the side to move; the eval bar wants White's
+ * view as { cp, mate }. Returns null when the result has no score (e.g. a
+ * checkmated position, where Stockfish prints no PV).
+ */
+const toWhiteScore = (result, fen) => {
+  const sign = fen.split(" ")[1] === "b" ? -1 : 1;
+  if (result?.isMate && result.mateIn !== null) {
+    return { cp: null, mate: sign * result.mateIn };
+  }
+  if (result?.scoreCp !== null && result?.scoreCp !== undefined) {
+    return { cp: sign * result.scoreCp, mate: null };
+  }
+  return null;
+};
+
 const useEngineCoach = ({
   gameRef,
   setMessages,
@@ -235,21 +258,29 @@ const useEngineCoach = ({
   const messageSeedReference = useRef(0);
   const isAnalyzingReference = useRef(false);
 
+  const evalCacheReference = useRef(new Map()); // fen → White-perspective score
+
   // ── Apply White-perspective eval score ──────────────────────────────────
   const applyEvalScore = useCallback(
     (result, fen) => {
-      if (result.isMate) {
-        setEvalScore({ cp: null, mate: result.mate });
-      } else if (result.scoreCp !== null) {
-        // Stockfish always returns score from side-to-move perspective;
-        // convert to white's perspective for the eval bar.
-        const isBlackToMove = fen.split(" ")[1] === "b";
-        const whiteCp = isBlackToMove ? -result.scoreCp : result.scoreCp;
-        setEvalScore({ cp: whiteCp, mate: null });
-      }
+      const score = toWhiteScore(result, fen);
+      if (score) setEvalScore(score);
     },
     [setEvalScore],
   );
+
+  // ── Evaluate an arbitrary position (Review Mode) ──────────────────────
+  // Cached per FEN so scrubbing back and forth doesn't re-run the engine.
+  // Note: this aborts whatever the engine is running, so callers must only
+  // use it while the engine is otherwise idle.
+  const evaluatePosition = useCallback(async (fen) => {
+    const cache = evalCacheReference.current;
+    if (cache.has(fen)) return cache.get(fen);
+    const result = await getStockfishEngine().analyze(fen, 12, 1);
+    const score = toWhiteScore(result, fen);
+    if (score) cache.set(fen, score);
+    return score;
+  }, []);
 
   // ── Lightweight eval bar update after every move ──────────────────────
   const updateEvalBar = useCallback(
@@ -447,8 +478,11 @@ const useEngineCoach = ({
       setAnalysisProgress(0);
       setGameReport(null);
       try {
-        const report = await analyzeFullGame(history, 10, (done, total) =>
-          setAnalysisProgress(Math.round((done / total) * 100)),
+        const report = await analyzeFullGame(
+          history,
+          getAnalysisDepth(),
+          (done, total) =>
+            setAnalysisProgress(Math.round((done / total) * 100)),
         );
         if (report) {
           setGameReport(report);
@@ -510,9 +544,10 @@ const useEngineCoach = ({
           sanMoves: pvToSan(fen, l.pv),
         }));
 
-        const apiKey = localStorage.getItem("chess-coach-api-key") || "";
-        const model =
-          localStorage.getItem("chess-coach-model") || "gpt-4o-mini";
+        // Use whichever AI provider is selected in Settings.
+        const provider = getProvider();
+        const apiKey = provider === "google" ? getGoogleApiKey() : getApiKey();
+        const model = provider === "google" ? getGoogleModel() : getModel();
         const elo = Number.parseInt(
           localStorage.getItem("chess-coach-elo") || "1000",
           10,
@@ -534,6 +569,7 @@ const useEngineCoach = ({
               elo,
               apiKey,
               model,
+              provider,
             });
 
             content = buildGMMarkdownFromAI(gmData, fen, showEngineLines);
@@ -575,6 +611,7 @@ const useEngineCoach = ({
   return {
     applyEvalScore,
     updateEvalBar,
+    evaluatePosition,
     engineLiveAnalyze,
     engineLiveAnalyzePlayerMove,
     runThreatDetection,

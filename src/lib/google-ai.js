@@ -1,5 +1,7 @@
 import { GoogleGenAI, createPartFromFunctionResponse } from "@google/genai";
 
+import { languageInstruction } from "./coach-language";
+
 // ── System prompt ────────────────────────────────────────────────────────────
 const GM_SYSTEM_PROMPT = `You are a patient, encouraging chess teacher at Grandmaster level working one-on-one with a student.
 
@@ -105,6 +107,29 @@ const formatSummarySourceMessages = (messages) =>
     })
     .join("\n\n");
 
+/**
+ * Plain single-turn text generation (no board tools) — for one-off writing
+ * tasks like the post-game summary rewrite.
+ */
+export const generateGoogleText = async ({
+  prompt,
+  apiKey,
+  model = "gemini-2.5-flash",
+  // Generous: on Gemini 2.5+ thinking tokens count against this limit.
+  maxOutputTokens = 4096,
+}) => {
+  if (!apiKey) {
+    throw new Error("Please set your Google API key in Settings.");
+  }
+  const ai = createGoogleClient(apiKey);
+  const response = await ai.models.generateContent({
+    model,
+    config: { maxOutputTokens, temperature: 0.4 },
+    contents: [{ role: "user", parts: [{ text: prompt }] }],
+  });
+  return response.text?.trim() || "";
+};
+
 export const summarizeGoogleConversation = async ({
   messages,
   existingSummary = "",
@@ -182,6 +207,8 @@ export const sendGoogleChatMessage = async ({
 Reason from the latest board context provided in every user turn. Treat that live position as the source of truth.
 Only use board tools when changing the board will genuinely help the lesson.
 If you use a board tool, briefly explain why before or after the action.
+
+${languageInstruction()}
 
 Current board position (FEN): ${fen}
 Student ELO: ~${elo}`;

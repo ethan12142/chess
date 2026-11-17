@@ -2,6 +2,9 @@
 // Pure functions only — no engine calls, no I/O. Consumes the archive
 // records produced by pgn-import.js/game-archive-db.js.
 
+import { timeClassOf } from "./archive-view";
+import { timePressureByPly } from "./clock";
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const normalizeName = (name) => (name || "").trim().toLowerCase();
@@ -34,15 +37,18 @@ export const resolveTrackedUsername = (archivedGames) => {
 
 /**
  * Which side the tracked player was on in this game, or null if the game
- * doesn't mention that username at all.
+ * doesn't mention any of their usernames. Accepts one username or a list
+ * (a player can have several accounts: Chess.com, Lichess, alts).
  * @param {object} game
- * @param {string} username
+ * @param {string|string[]} usernames
  */
-export const mySideForGame = (game, username) => {
-  const target = normalizeName(username);
-  if (!target) return null;
-  if (normalizeName(game.headers?.White) === target) return "w";
-  if (normalizeName(game.headers?.Black) === target) return "b";
+export const mySideForGame = (game, usernames) => {
+  const targets = new Set(
+    [usernames].flat().map(normalizeName).filter(Boolean),
+  );
+  if (targets.size === 0) return null;
+  if (targets.has(normalizeName(game.headers?.White))) return "w";
+  if (targets.has(normalizeName(game.headers?.Black))) return "b";
   return null;
 };
 
@@ -71,7 +77,8 @@ const withinWindow = (date, sinceDays) => {
  * Tally every tactical-mistake category across the tracked player's own
  * moves, within an optional recency window.
  * @param {object[]} archivedGames
- * @param {string} username
+ * @param {string|string[]} username one username or all of a player's
+ *   accounts
  * @param {{sinceDays?: number}} [options]
  * @returns {{id: string, label: string, count: number}[]} sorted, most frequent first
  */
@@ -106,7 +113,8 @@ export const aggregateMistakeCategories = (
  * The tracked player's own recent games, newest first, with their own-side
  * accuracy for that game.
  * @param {object[]} archivedGames
- * @param {string} username
+ * @param {string|string[]} username one username or all of a player's
+ *   accounts
  * @param {number} [limit]
  */
 export const recentGamesForPlayer = (archivedGames, username, limit = 10) => {
@@ -157,7 +165,8 @@ export const buildDailyFocus = (categoryCounts) => {
  * LLM, template strings only (same approach as buildCoachInsights in
  * position-coach.js).
  * @param {object[]} archivedGames
- * @param {string} username
+ * @param {string|string[]} username one username or all of a player's
+ *   accounts
  */
 export const buildParentWeeklySummary = (archivedGames, username) => {
   const thisWeek = recentGamesForPlayer(archivedGames, username, 1000).filter(
@@ -220,4 +229,190 @@ export const buildParentWeeklySummary = (archivedGames, username) => {
   }
 
   return bullets;
+};
+
+const ownErrors = (game, side) =>
+  (game.analysis?.moveSummary || []).filter((m) => m.side === side && m.isError)
+    .length;
+
+const average = (values) =>
+  values.length
+    ? Math.round(values.reduce((sum, v) => sum + v, 0) / values.length)
+    : null;
+
+const TIME_CLASS_ORDER = ["bullet", "blitz", "rapid", "classical", "other"];
+
+/**
+ * Only the games of one time class ("blitz", "rapid", …); "all" or a
+ * missing value keeps every game. Games without a TimeControl header count
+ * as "other".
+ * @param {object[]} archivedGames
+ * @param {string} [timeClass]
+ */
+export const gamesInTimeClass = (archivedGames, timeClass) =>
+  !timeClass || timeClass === "all"
+    ? archivedGames
+    : archivedGames.filter(
+        (game) =>
+          (timeClassOf(game.headers?.TimeControl) ?? "other") === timeClass,
+      );
+
+/**
+ * The tracked player's games split by time class, so blitz habits (rushed
+ * moves, flagging) can be told apart from their slower games. For each time
+ * class: games, average own accuracy, own errors per game, and how many of
+ * those errors came in time trouble (null when no game had clock data).
+ * @param {object[]} archivedGames
+ * @param {string|string[]} usernames
+ * @param {{ sinceDays?: number }} [options]
+ * @returns {{ timeClass: string, games: number, accuracy: number|null, errorsPerGame: number|null, timePressureErrors: number|null, clockedErrors: number }[]}
+ */
+export const timeClassBreakdown = (
+  archivedGames,
+  usernames,
+  { sinceDays } = {},
+) => {
+  const buckets = new Map();
+
+  for (const game of archivedGames) {
+    const side = mySideForGame(game, usernames);
+    if (!side) continue;
+    if (!withinWindow(gameDate(game), sinceDays)) continue;
+
+    const timeClass = timeClassOf(game.headers?.TimeControl) ?? "other";
+    if (!buckets.has(timeClass)) {
+      buckets.set(timeClass, {
+        games: 0,
+        accuracies: [],
+        errors: 0,
+        pressureErrors: 0,
+        clockedErrors: 0,
+      });
+    }
+    const bucket = buckets.get(timeClass);
+    bucket.games += 1;
+    const accuracy =
+      game.analysis?.[side === "w" ? "white" : "black"]?.accuracy;
+    if (typeof accuracy === "number") bucket.accuracies.push(accuracy);
+
+    const pressure = timePressureByPly(game);
+    (game.analysis?.moveSummary || []).forEach((move, ply) => {
+      if (move.side !== side || !move.isError) return;
+      bucket.errors += 1;
+      if (!pressure) return;
+      bucket.clockedErrors += 1;
+      if (pressure[ply]) bucket.pressureErrors += 1;
+    });
+  }
+
+  return [...buckets.entries()]
+    .sort(
+      ([a], [b]) => TIME_CLASS_ORDER.indexOf(a) - TIME_CLASS_ORDER.indexOf(b),
+    )
+    .map(([timeClass, b]) => ({
+      timeClass,
+      games: b.games,
+      accuracy: average(b.accuracies),
+      errorsPerGame: b.games ? Math.round((b.errors / b.games) * 10) / 10 : null,
+      timePressureErrors: b.clockedErrors ? b.pressureErrors : null,
+      clockedErrors: b.clockedErrors,
+    }));
+};
+
+/**
+ * Week-by-week trend for the tracked player: games played, average own
+ * accuracy, and own mistakes+blunders per game. Weeks are rolling 7-day
+ * windows ending at `now`, oldest first, so "this week" is always last.
+ * @param {object[]} archivedGames
+ * @param {string|string[]} usernames
+ * @param {{ weeks?: number, now?: number }} [options]
+ * @returns {{ start: Date, end: Date, games: number, accuracy: number|null, errorsPerGame: number|null }[]}
+ */
+export const weeklyTrend = (
+  archivedGames,
+  usernames,
+  { weeks = 8, now = Date.now() } = {},
+) => {
+  const buckets = Array.from({ length: weeks }, (_, index) => {
+    const end = now - (weeks - 1 - index) * 7 * DAY_MS;
+    return {
+      start: new Date(end - 7 * DAY_MS),
+      end: new Date(end),
+      accuracies: [],
+      errors: 0,
+      games: 0,
+    };
+  });
+
+  for (const game of archivedGames) {
+    const side = mySideForGame(game, usernames);
+    if (!side) continue;
+    const time = gameDate(game).getTime();
+    const bucket = buckets.find(
+      (b) => time > b.start.getTime() && time <= b.end.getTime(),
+    );
+    if (!bucket) continue;
+    bucket.games += 1;
+    bucket.errors += ownErrors(game, side);
+    const accuracy =
+      game.analysis?.[side === "w" ? "white" : "black"]?.accuracy;
+    if (typeof accuracy === "number") bucket.accuracies.push(accuracy);
+  }
+
+  return buckets.map(({ start, end, accuracies, errors, games }) => ({
+    start,
+    end,
+    games,
+    accuracy: average(accuracies),
+    errorsPerGame: games ? Math.round((errors / games) * 10) / 10 : null,
+  }));
+};
+
+/**
+ * One student's headline numbers for the coach overview: this week vs.
+ * last week, the most common mistake over the last 30 days, last game.
+ * @param {object[]} archivedGames that student's games
+ * @param {string|string[]} usernames that student's accounts
+ * @param {{ now?: number }} [options]
+ */
+export const studentSummary = (
+  archivedGames,
+  usernames,
+  { now = Date.now() } = {},
+) => {
+  const [lastWeek, thisWeek] = weeklyTrend(archivedGames, usernames, {
+    weeks: 2,
+    now,
+  });
+  const [topCategory] = aggregateMistakeCategories(archivedGames, usernames, {
+    sinceDays: 30,
+  });
+  const [latest] = recentGamesForPlayer(archivedGames, usernames, 1);
+  return {
+    gamesThisWeek: thisWeek.games,
+    accuracyThisWeek: thisWeek.accuracy,
+    accuracyLastWeek: lastWeek.accuracy,
+    errorsPerGame: thisWeek.errorsPerGame,
+    topCategory: topCategory ?? null,
+    lastPlayed: latest?.date ?? null,
+  };
+};
+
+// Our puzzle themes → Lichess's theme training pages (free, no account
+// needed; Lichess adapts the difficulty and replays misses on its own).
+const LICHESS_TRAINING_THEMES = {
+  hanging: "hangingPiece",
+  fork: "fork",
+  pin: "pin",
+  skewer: "skewer",
+  checkmate: "mate",
+};
+
+/**
+ * Lichess theme-training URL for a mistake category, or null.
+ * @param {string} categoryId a mistake-tagger category id
+ */
+export const lichessTrainingUrl = (categoryId) => {
+  const theme = LICHESS_TRAINING_THEMES[CATEGORY_TO_PUZZLE_THEME[categoryId]];
+  return theme ? `https://lichess.org/training/${theme}` : null;
 };

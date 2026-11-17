@@ -1,0 +1,505 @@
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Lightbulb,
+  Loader2,
+  Sparkles,
+  Target,
+  Undo2,
+  X,
+} from "lucide-react";
+import { useState } from "react";
+import ReactMarkdown from "react-markdown";
+
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  getApiKey,
+  getElo,
+  getGoogleApiKey,
+  getGoogleModel,
+  getModel,
+  getProvider,
+} from "@/hooks/use-ai-chat";
+import { pvToSan } from "@/lib/chess-helpers";
+import { VERDICT_LABELS } from "@/lib/critical-moment";
+import { explainMoment, guideCriticalMoment } from "@/lib/sparring-ai";
+
+const VERDICT_STYLES = {
+  best: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
+  good: "bg-emerald-500/10 text-emerald-300 border-emerald-500/20",
+  inaccuracy: "bg-amber-500/15 text-amber-400 border-amber-500/30",
+  mistake: "bg-orange-500/15 text-orange-400 border-orange-500/30",
+  blunder: "bg-rose-500/15 text-rose-400 border-rose-500/30",
+};
+
+const pct = (value) => (value === null ? "?" : `${Math.round(value)}%`);
+const moveLabel = (m) =>
+  `${m.moveNumber}${m.side === "w" ? "." : "..."} ${m.san}`;
+
+const VerdictBadge = ({ verdict }) =>
+  verdict && (
+    <span
+      className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border ${VERDICT_STYLES[verdict]}`}
+    >
+      {VERDICT_LABELS[verdict]}
+    </span>
+  );
+
+const aiSettings = () => {
+  const provider = getProvider();
+  return provider === "google"
+    ? { provider, apiKey: getGoogleApiKey(), model: getGoogleModel() }
+    : { provider, apiKey: getApiKey(), model: getModel() };
+};
+
+// ── After a move: the answer, the punishing line, and the AI's explanation ─
+const MomentDetails = ({ moment }) => {
+  const [explanation, setExplanation] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const settings = aiSettings();
+
+  const handleExplain = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      setExplanation(
+        await explainMoment({ moment, elo: getElo(), ...settings }),
+      );
+    } catch (error_) {
+      setError(error_.message || "AI 解說失敗");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 text-xs">
+      <p className="text-muted-foreground">
+        勝率 {pct(moment.winBefore)} → {pct(moment.winAfter)}
+      </p>
+      {moment.bestSan && moment.bestSan !== moment.san && (
+        <p>
+          <span className="text-muted-foreground">最佳著：</span>
+          <span className="font-semibold text-foreground">
+            {moment.bestSan}
+          </span>
+          <span className="text-muted-foreground">
+            {"　"}
+            {moment.bestLineSan.join(" ")}
+          </span>
+        </p>
+      )}
+      {moment.refutationSan.length > 0 && moment.verdict !== "best" && (
+        <p>
+          <span className="text-muted-foreground">
+            你下 {moment.san} 之後，對手最好的應對：
+          </span>
+          <span className="text-foreground">
+            {moment.refutationSan.join(" ")}
+          </span>
+        </p>
+      )}
+      {moment.thoughts && (
+        <p className="text-muted-foreground italic">
+          你當時的想法：「{moment.thoughts}」
+        </p>
+      )}
+      {explanation ? (
+        <div className="rounded-md bg-primary/5 border border-primary/20 p-2 text-sm text-foreground prose prose-sm prose-invert max-w-none">
+          <ReactMarkdown>{explanation}</ReactMarkdown>
+        </div>
+      ) : settings.apiKey ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={handleExplain}
+          disabled={loading}
+          className="gap-1.5 h-7 text-xs"
+        >
+          {loading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Sparkles className="h-3.5 w-3.5" />
+          )}
+          請 AI 教練解釋
+        </Button>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">
+          在 Settings 設定 AI API key，就能請 AI 教練解釋。
+        </p>
+      )}
+      {error && <p className="text-rose-400">{error}</p>}
+    </div>
+  );
+};
+
+// ── Before the move: AI guiding questions that don't give the answer ────
+const CoachGuide = ({ sparring, game }) => {
+  const [guide, setGuide] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const settings = aiSettings();
+  if (!settings.apiKey) return null;
+
+  const handleGuide = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const { fen, lines, lastOpponentSan } = sparring.turnContext();
+      setGuide(
+        await guideCriticalMoment({
+          context: {
+            fen,
+            side: game.turn(),
+            kind: sparring.critical?.kind,
+            lastOpponentSan,
+            bestLineSan: pvToSan(fen, lines[0]?.pv).slice(0, 5),
+            thoughts: sparring.thoughts,
+          },
+          elo: getElo(),
+          ...settings,
+        }),
+      );
+    } catch (error_) {
+      setError(error_.message || "AI 引導失敗");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1.5">
+      {guide && (
+        <div className="rounded-md bg-background/60 border border-border p-2 text-sm text-foreground prose prose-sm prose-invert max-w-none">
+          <ReactMarkdown>{guide}</ReactMarkdown>
+        </div>
+      )}
+      <Button
+        size="sm"
+        variant="secondary"
+        onClick={handleGuide}
+        disabled={loading}
+        className="gap-1.5 h-7 text-xs"
+      >
+        {loading ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Sparkles className="h-3.5 w-3.5" />
+        )}
+        {guide ? "我寫了新想法，再帶我想一次" : "請教練帶我想（不說答案）"}
+      </Button>
+      {error && <p className="text-xs text-rose-400">{error}</p>}
+    </div>
+  );
+};
+
+// ── Moments worth keeping: critical positions and real mistakes ─────────
+const isNotable = (m) =>
+  m.critical || ["inaccuracy", "mistake", "blunder"].includes(m.verdict);
+
+const LogRow = ({ moment }) => {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-md border border-border/60 bg-secondary/20">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center gap-1.5 px-2 py-1.5 text-xs text-left"
+      >
+        {open ? (
+          <ChevronDown className="h-3 w-3 shrink-0" />
+        ) : (
+          <ChevronRight className="h-3 w-3 shrink-0" />
+        )}
+        <span className="font-mono text-foreground">{moveLabel(moment)}</span>
+        <VerdictBadge verdict={moment.verdict} />
+        {moment.critical && (
+          <span className="text-[10px] text-primary">關鍵</span>
+        )}
+        {moment.hintsUsed > 0 && (
+          <span className="text-[10px] text-muted-foreground">
+            {moment.hintsUsed >= 3
+              ? "（看了答案）"
+              : `（用了 ${moment.hintsUsed} 個提示）`}
+          </span>
+        )}
+        {moment.retried && (
+          <span className="text-[10px] text-muted-foreground">
+            （已悔棋重下）
+          </span>
+        )}
+      </button>
+      {open && (
+        <div className="px-2 pb-2">
+          <MomentDetails moment={moment} />
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Right-column panel for coached play. See use-sparring.js.
+ * @param {{ sparring: ReturnType<import("@/hooks/use-sparring").default>, game: import("chess.js").Chess, opponentLabel: string, onExit: () => void }} props
+ */
+export default function SparringPanel({
+  sparring,
+  game,
+  opponentLabel,
+  onExit,
+  isReviewing = false,
+  onExitReview,
+  onRetry,
+}) {
+  const { phase, critical, isRetry, result, log, thoughts, setThoughts } =
+    sparring;
+  const [showRefutation, setShowRefutation] = useState(false);
+
+  // Reset the per-turn reveals whenever a new turn starts.
+  const [hintTurn, setHintTurn] = useState(null);
+  const turnKey = `${phase === "critical" || phase === "your-turn" ? game.fen() : ""}`;
+  if (turnKey && hintTurn !== turnKey) {
+    setHintTurn(turnKey);
+    setShowRefutation(false);
+  }
+
+  const { hints, hintLevel } = sparring;
+
+  const notable = log.filter(isNotable);
+  const criticalMoments = log.filter((m) => m.critical);
+  const solved = criticalMoments.filter(
+    (m) =>
+      !m.retried && m.hintsUsed < 3 && ["best", "good"].includes(m.verdict),
+  );
+
+  return (
+    <div className="flex flex-col h-full border-l border-border bg-card">
+      <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
+        <Target className="h-4 w-4 text-primary" />
+        <span className="text-sm font-semibold">陪練模式</span>
+        <span className="text-[11px] text-muted-foreground truncate">
+          vs {opponentLabel}
+        </span>
+        <button
+          onClick={onExit}
+          title="離開陪練模式"
+          className="ml-auto text-muted-foreground hover:text-foreground"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-3 space-y-3">
+        <p className="text-[11px] text-muted-foreground">
+          評估條和提示都先關掉。教練只在關鍵時刻打斷你。想重走任何一步，按左上角的
+          Undo（會連對手的回應一起收回）。
+        </p>
+
+        {isReviewing && (
+          <section className="rounded-lg border border-sky-500/40 bg-sky-500/10 p-3 space-y-2">
+            <p className="text-xs text-foreground">
+              你正在看之前的局面（Review Mode），這時候不能走棋。
+            </p>
+            <Button size="sm" variant="secondary" onClick={onExitReview}>
+              回到目前局面繼續下
+            </Button>
+          </section>
+        )}
+
+        {/* ── Current status ── */}
+        {phase === "idle" && (
+          <p className="text-sm text-muted-foreground">
+            開始下棋吧——輪到你時教練會先看一下局面。
+          </p>
+        )}
+        {phase === "analyzing" && (
+          <p className="text-sm text-muted-foreground flex items-center gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            教練在看這個局面…（你可以先想）
+          </p>
+        )}
+        {phase === "your-turn" && (
+          <p className="text-sm text-foreground">
+            {isRetry
+              ? "再想一次：這次先找對手的威脅。"
+              : "輪到你。這步不算關鍵，照你的想法下；下錯了教練會叫停。"}
+          </p>
+        )}
+        {phase === "checking" && (
+          <p className="text-sm text-muted-foreground flex items-center gap-1.5">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            教練在檢查這步…
+          </p>
+        )}
+        {phase === "opponent" && (
+          <p className="text-sm text-muted-foreground">對手思考中…</p>
+        )}
+        {phase === "over" && (
+          <p className="text-sm text-foreground">
+            這盤結束了。看看下面的關鍵局面，或按 New Game 再來一盤。
+          </p>
+        )}
+
+        {phase === "critical" && critical && (
+          <section className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2">
+            <p className="text-sm font-semibold text-amber-300 flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4" />
+              {isRetry ? "再想一次" : "停一下，這步很關鍵"}
+            </p>
+            <p className="text-xs text-foreground">
+              {critical.kind === "only-move"
+                ? "這個局面幾乎只有一步好棋，其他著法都會吃虧。"
+                : "這裡有一步明顯比較好的棋，下對就能取得或保持優勢。"}
+            </p>
+            <ol className="text-xs text-foreground list-decimal pl-4 space-y-0.5">
+              <li>對手上一步想做什麼？有什麼威脅？</li>
+              <li>列出兩個候選著，各算 2–3 步。</li>
+              <li>選一步，說出為什麼。</li>
+            </ol>
+            <Textarea
+              value={thoughts}
+              onChange={(e) => setThoughts(e.target.value)}
+              placeholder="寫下你的想法（可不填）：例如「對手想 Ng4 攻擊 f2，候選 h3 或 Be3…」"
+              className="text-xs min-h-[64px]"
+            />
+
+            {/* Escalating hints: kind of move → which piece → the answer */}
+            {hints.slice(0, hintLevel).map((hint, index) => (
+              <p
+                key={hint.text}
+                className="text-xs text-foreground rounded-md bg-background/60 border border-border px-2 py-1.5 flex gap-1.5"
+              >
+                <Lightbulb className="h-3.5 w-3.5 shrink-0 text-amber-400 mt-px" />
+                <span>
+                  <span className="text-muted-foreground">
+                    提示 {index + 1}：
+                  </span>
+                  {hint.text}
+                </span>
+              </p>
+            ))}
+            {hintLevel < hints.length && (
+              <button
+                type="button"
+                onClick={sparring.nextHint}
+                className="text-[11px] text-primary flex items-center gap-1 hover:underline"
+              >
+                <Lightbulb className="h-3 w-3" />
+                {hintLevel === 0
+                  ? "給我一點提示（1/3）"
+                  : hintLevel === 1
+                    ? "還是想不到，再多一點（2/3）"
+                    : "直接告訴我答案（3/3）"}
+              </button>
+            )}
+
+            <CoachGuide key={game.fen()} sparring={sparring} game={game} />
+
+            <p className="text-[11px] text-muted-foreground border-t border-amber-500/20 pt-2">
+              下一步：想好就直接在棋盤上走。走完教練會告訴你對不對、最佳著是什麼、為什麼。
+            </p>
+          </section>
+        )}
+
+        {phase === "feedback" && result && (
+          <section className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 space-y-2">
+            <p className="text-sm font-semibold text-rose-300 flex items-center gap-1.5">
+              {moveLabel(result)} <VerdictBadge verdict={result.verdict} />
+            </p>
+            <p className="text-xs text-foreground">
+              這步讓勝率從 {pct(result.winBefore)} 掉到 {pct(result.winAfter)}。
+              要不要收回來再想一次？
+            </p>
+            {result.refutationSan.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowRefutation(true)}
+                className="text-[11px] text-primary flex items-center gap-1 hover:underline"
+              >
+                <Lightbulb className="h-3 w-3" />
+                {showRefutation
+                  ? `對手可以回 ${result.refutationSan[0]}`
+                  : "對手會怎麼懲罰這步？"}
+              </button>
+            )}
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                onClick={() => sparring.decide("takeback")}
+                className="gap-1.5"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+                悔棋重想
+              </Button>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => sparring.decide("continue")}
+              >
+                繼續下，看看會怎樣
+              </Button>
+            </div>
+          </section>
+        )}
+
+        {/* ── Last move's answer (after the student has committed) ── */}
+        {result && phase !== "feedback" && isNotable(result) && (
+          <section className="rounded-lg border border-border p-3 space-y-2">
+            <p className="text-sm font-semibold flex items-center gap-1.5">
+              {["best", "good"].includes(result.verdict) ? (
+                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+              ) : null}
+              {moveLabel(result)} <VerdictBadge verdict={result.verdict} />
+              {result.critical && ["best", "good"].includes(result.verdict) && (
+                <span className="text-xs font-normal text-emerald-300">
+                  {result.hintsUsed >= 3
+                    ? "照答案走對了，記住這個模式。"
+                    : result.hintsUsed > 0
+                      ? "靠提示找到了！"
+                      : "關鍵時刻自己下對了！"}
+                </span>
+              )}
+            </p>
+            <MomentDetails
+              key={`${result.fen}-${result.uci}`}
+              moment={result}
+            />
+            {result.verdict !== "best" &&
+              ["your-turn", "critical"].includes(phase) &&
+              result === log.at(-1) && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={onRetry}
+                  className="gap-1.5 h-7 text-xs"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  收回這步，重走一次
+                </Button>
+              )}
+          </section>
+        )}
+
+        {/* ── This session ── */}
+        {log.length > 0 && (
+          <section className="space-y-1.5">
+            <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+              這一盤
+            </h3>
+            <p className="text-xs text-foreground">
+              關鍵局面 {criticalMoments.length} 個，第一次就下對 {solved.length}{" "}
+              個
+            </p>
+            {notable.map((m) => (
+              <LogRow key={`${m.fen}-${m.uci}`} moment={m} />
+            ))}
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

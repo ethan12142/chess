@@ -6,6 +6,11 @@
  * easy   → Skill Level  3,  movetime  150 ms
  * medium → Skill Level 12,  movetime  800 ms
  * hard   → Skill Level 20,  movetime 2000 ms
+ * elo-N  → UCI_LimitStrength + UCI_Elo N (1320–3190), movetime 1000 ms
+ *
+ * UCI_Elo is Stockfish's own scale (calibrated against engine rating
+ * lists), not Chess.com's — treat it as a dial, and judge the right setting
+ * by how games against it actually go.
  *
  * Analysis (full strength, depth-based, multi-PV).
  */
@@ -15,6 +20,24 @@ import { withBaseUrl } from "./base-url.js";
 const SKILL = { easy: 3, medium: 12, hard: 20 };
 const MOVETIME = { easy: 150, medium: 800, hard: 2000 };
 const INIT_TIMEOUT_MS = 90_000;
+const ELO_MOVETIME = 1000;
+// Stockfish's UCI_Elo range.
+const MIN_ELO = 1320;
+const MAX_ELO = 3190;
+
+/** The Elo-targeted strengths offered in the opponent menu. */
+export const ELO_LEVELS = [1400, 1600, 1800, 2000, 2200];
+
+/**
+ * The target Elo of an "elo-2000"-style difficulty (clamped to what
+ * Stockfish accepts), or null for easy/medium/hard.
+ * @param {string} difficulty
+ */
+export const eloOfDifficulty = (difficulty) => {
+  const match = /^elo-(\d+)$/.exec(difficulty || "");
+  if (!match) return null;
+  return Math.min(MAX_ELO, Math.max(MIN_ELO, Number(match[1])));
+};
 
 export class StockfishEngine {
   constructor() {
@@ -161,19 +184,25 @@ export class StockfishEngine {
   // ── Get best move (game mode) ─────────────────────────────────────────────
   /**
    * @param {string} fen fen string representing the position
-   * @param {'easy'|'medium'|'hard'} difficulty controls skill level and movetime
+   * @param {string} difficulty 'easy'|'medium'|'hard', or 'elo-N' for an
+   *   Elo-limited engine
    * @returns {Promise<string|null>} UCI move like "e2e4"
    */
   async getMove(fen, difficulty = "medium") {
     await this.init();
     await this._abort();
 
-    const skill = SKILL[difficulty] ?? 12;
-    const movetime = MOVETIME[difficulty] ?? 800;
+    const elo = eloOfDifficulty(difficulty);
+    const skill = elo ? 20 : (SKILL[difficulty] ?? 12);
+    const movetime = elo ? ELO_MOVETIME : (MOVETIME[difficulty] ?? 800);
 
     return new Promise((resolve, reject) => {
       this._pending = { type: "move", resolve, reject };
       this._worker.postMessage("setoption name MultiPV value 1");
+      this._worker.postMessage(
+        `setoption name UCI_LimitStrength value ${elo ? "true" : "false"}`,
+      );
+      if (elo) this._worker.postMessage(`setoption name UCI_Elo value ${elo}`);
       this._worker.postMessage(`setoption name Skill Level value ${skill}`);
       this._worker.postMessage(`position fen ${fen}`);
       this._worker.postMessage(`go movetime ${movetime}`);
@@ -194,7 +223,9 @@ export class StockfishEngine {
     return new Promise((resolve, reject) => {
       this._pending = { type: "analyze", resolve, reject, infoLines: {} };
       this._worker.postMessage(`setoption name MultiPV value ${multiPV}`);
-      this._worker.postMessage("setoption name Skill Level value 20"); // full strength for analysis
+      // Full strength for analysis — undo any Elo limit from getMove.
+      this._worker.postMessage("setoption name UCI_LimitStrength value false");
+      this._worker.postMessage("setoption name Skill Level value 20");
       this._worker.postMessage(`position fen ${fen}`);
       this._worker.postMessage(`go depth ${depth}`);
     });

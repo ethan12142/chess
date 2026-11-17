@@ -299,6 +299,8 @@ const pvToSan = (fen, pvUci) => {
 /**
  *
  */
+const MATE_SCORE_CP = 10000;
+
 const scoreFromPerspective = (
   scoreCp,
   isMate,
@@ -306,12 +308,20 @@ const scoreFromPerspective = (
   fenTurn,
   playerColor,
 ) => {
-  if (isMate) return null; // skip mate for cp delta
-  if (scoreCp === null) return null;
+  // Mate scores become a huge cp value (closer mates score higher) so that
+  // walking into / missing a mate registers as a blunder instead of being
+  // skipped — returning null here used to default such moves to "Good".
+  let sideToMoveCp = scoreCp;
+  if (isMate) {
+    if (mateIn === null || mateIn === undefined) return null;
+    sideToMoveCp =
+      mateIn > 0 ? MATE_SCORE_CP - mateIn * 10 : -(MATE_SCORE_CP + mateIn * 10);
+  }
+  if (sideToMoveCp === null) return null;
   // fenTurn is the side to move in this FEN.
   // Stockfish gives cp from the side-to-move's perspective.
   // Normalize to "positive = good for WHITE".
-  const fromWhite = fenTurn === "w" ? scoreCp : -scoreCp;
+  const fromWhite = fenTurn === "w" ? sideToMoveCp : -sideToMoveCp;
   // Then flip to player's perspective
   return playerColor === "w" ? fromWhite : -fromWhite;
 };
@@ -359,13 +369,24 @@ export const buildMyMoveCard = (
 
   // Score after from player's perspective (post FEN, side-to-move is opponent now)
   const postFenTurn = preTurn === "w" ? "b" : "w";
-  const scoreAfterRaw = scoreFromPerspective(
-    postResult?.scoreCp,
-    postResult?.isMate,
-    postResult?.mateIn,
-    postFenTurn,
-    playerColor,
-  );
+  // A checkmated position has no engine score, so detect it on the board.
+  const postGame = new Chess(preFen);
+  let deliveredMate = false;
+  try {
+    postGame.move(moveSan);
+    deliveredMate = postGame.isCheckmate();
+  } catch {
+    /* unknown move — fall back to the engine score */
+  }
+  const scoreAfterRaw = deliveredMate
+    ? MATE_SCORE_CP
+    : scoreFromPerspective(
+        postResult?.scoreCp,
+        postResult?.isMate,
+        postResult?.mateIn,
+        postFenTurn,
+        playerColor,
+      );
 
   // cpLost = how much worse the player's move was compared to best
   // scoreBefore is "if I play best move, I get X"

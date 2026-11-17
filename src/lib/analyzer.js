@@ -88,22 +88,56 @@ const countQualities = (moves) => {
 };
 
 /**
- * Chess.com–inspired accuracy formula:
- * accuracy(cpLost) = 103.1668 × e^(−0.04354 × cpLost) − 3.1669
- * Clamped to [0, 100].
+ * White's win probability (0–100) for a White-perspective eval in cp —
+ * the logistic curve Lichess uses for win% and accuracy.
  */
-const moveAccuracy = (cpLost) =>
-  Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * cpLost) - 3.1669));
+const winPercent = (whiteCp) =>
+  50 + 50 * (2 / (1 + Math.exp(-0.00368208 * whiteCp)) - 1);
+
+/**
+ * Lichess per-move accuracy:
+ * accuracy = 103.1668 × e^(−0.04354 × winPercentLoss) − 3.1669, clamped to
+ * [0, 100]. The input is the drop in the mover's *win percentage*, not
+ * centipawns — feeding it cp made a 25cp slip score ~31%.
+ */
+const moveAccuracy = (winPercentLoss) =>
+  Math.max(
+    0,
+    Math.min(100, 103.1668 * Math.exp(-0.04354 * winPercentLoss) - 3.1669),
+  );
 
 /**
  *
  */
 const calcAccuracy = (moves) => {
-  const valid = moves.filter((m) => m.cpLost !== null);
+  const valid = moves.filter((m) => m.winPercentLoss !== null);
   if (!valid.length) return 100;
   const avg =
-    valid.reduce((s, m) => s + moveAccuracy(m.cpLost), 0) / valid.length;
+    valid.reduce((s, m) => s + moveAccuracy(m.winPercentLoss), 0) /
+    valid.length;
   return Math.round(Math.max(0, Math.min(100, avg)));
+};
+
+// ─── Analysis depth setting ──────────────────────────────────────────────────
+export const ANALYSIS_DEPTH_KEY = "chess-analysis-depth";
+export const ANALYSIS_DEPTHS = [
+  { depth: 10, label: "快速", hint: "Fast — misses 2–3 move tactics" },
+  { depth: 14, label: "標準", hint: "Standard — good for club games" },
+  { depth: 18, label: "深入", hint: "Deep — slower, more reliable" },
+  { depth: 22, label: "最深", hint: "Deepest — slowest" },
+];
+const DEFAULT_ANALYSIS_DEPTH = 14;
+
+/** Depth for full-game analysis, from Settings (localStorage). */
+export const getAnalysisDepth = () => {
+  try {
+    const stored = Number(localStorage.getItem(ANALYSIS_DEPTH_KEY));
+    return ANALYSIS_DEPTHS.some((d) => d.depth === stored)
+      ? stored
+      : DEFAULT_ANALYSIS_DEPTH;
+  } catch {
+    return DEFAULT_ANALYSIS_DEPTH;
+  }
 };
 
 // ─── Main export ─────────────────────────────────────────────────────────────
@@ -177,14 +211,22 @@ export const analyzeFullGame = async (
           preTurn,
         )
       : null;
-    const scoreAfterWhiteCp = postResult
-      ? normalizeToWhite(
-          postResult.scoreCp,
-          postResult.isMate,
-          postResult.mateIn,
-          postTurn,
-        )
-      : null;
+    // A checkmated position has no engine score (Stockfish prints no PV),
+    // so read the mate off the board — otherwise the mating move itself
+    // would come out unscored.
+    const deliveredMate = new Chess(fen).isCheckmate();
+    const scoreAfterWhiteCp = deliveredMate
+      ? side === "w"
+        ? 30000
+        : -30000
+      : postResult
+        ? normalizeToWhite(
+            postResult.scoreCp,
+            postResult.isMate,
+            postResult.mateIn,
+            postTurn,
+          )
+        : null;
 
     // cpLost from the player's perspective
     let cpLost = null;
@@ -194,6 +236,16 @@ export const analyzeFullGame = async (
           ? scoreBeforeWhiteCp - scoreAfterWhiteCp // white wants positive
           : scoreAfterWhiteCp - scoreBeforeWhiteCp; // black wants negative (i.e. after > before is bad for black)
       cpLost = Math.min(1000, Math.max(0, delta));
+    }
+
+    let winPercentLoss = null;
+    if (scoreBeforeWhiteCp !== null && scoreAfterWhiteCp !== null) {
+      const before = winPercent(scoreBeforeWhiteCp);
+      const after = winPercent(scoreAfterWhiteCp);
+      winPercentLoss = Math.max(
+        0,
+        side === "w" ? before - after : after - before,
+      );
     }
 
     const quality = classifyMove(cpLost ?? 70); // default "Good" when unknown
@@ -224,6 +276,7 @@ export const analyzeFullGame = async (
       qualityEmoji: quality.emoji,
       qualityColor: quality.color,
       cpLost,
+      winPercentLoss,
       bestSan,
       isError: quality.label === "Mistake" || quality.label === "Blunder",
       // Raw engine lines, kept for rule-based mistake tagging (see mistake-tagger.js) —

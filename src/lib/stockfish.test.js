@@ -98,6 +98,19 @@ describe("StockfishEngine", () => {
     });
   });
 
+  it("limits strength for elo-N and lifts the limit for analysis", async () => {
+    const engine = getStockfishEngine();
+    await engine.getMove("startpos", "elo-1800");
+    const { messages } = MockWorker.instances[0];
+    expect(messages).toContain("setoption name UCI_LimitStrength value true");
+    expect(messages).toContain("setoption name UCI_Elo value 1800");
+
+    await engine.analyze("startpos", 18, 2);
+    expect(messages.at(-4)).toBe(
+      "setoption name UCI_LimitStrength value false",
+    );
+  });
+
   it("destroys the singleton engine and terminates its worker", async () => {
     const engine = getStockfishEngine();
     await engine.init();
@@ -138,5 +151,14 @@ describe("StockfishEngine", () => {
     vi.stubGlobal("Worker", MockWorker);
 
     await expect(engine.init()).resolves.toBe(engine);
+  });
+});
+
+describe("Elo-limited strength", () => {
+  it("parses and clamps elo-N difficulties", async () => {
+    const { eloOfDifficulty } = await import("@/lib/stockfish");
+    expect(eloOfDifficulty("elo-2000")).toBe(2000);
+    expect(eloOfDifficulty("elo-800")).toBe(1320);
+    expect(eloOfDifficulty("hard")).toBeNull();
   });
 });

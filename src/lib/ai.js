@@ -1,3 +1,6 @@
+import { languageInstruction } from "./coach-language";
+import { generateGoogleText } from "./google-ai";
+
 const SYSTEM_PROMPT = `You are a patient, encouraging chess teacher working one-on-one with a student.
 
 Core rules:
@@ -32,7 +35,7 @@ export const sendChatMessage = async ({
 
   const systemMessage = {
     role: "system",
-    content: `${SYSTEM_PROMPT}\n\nCurrent board position (FEN): ${fen}`,
+    content: `${SYSTEM_PROMPT}\n- ${languageInstruction()}\n\nCurrent board position (FEN): ${fen}`,
   };
 
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -108,7 +111,7 @@ export const evaluateMove = async ({ fen, lastMove, apiKey, model }) =>
     messages: [
       {
         role: "user",
-        content: `Rate the last move "${lastMove}" as one of: Excellent, Good, Inaccuracy, Mistake, or Blunder. Respond with ONLY the rating word on the first line, then a brief explanation on the next line.`,
+        content: `Rate the last move "${lastMove}" as one of: Excellent, Good, Inaccuracy, Mistake, or Blunder. Respond with ONLY the rating word on the first line — always the English word, untranslated, since the app parses it — then a brief explanation on the next line.`,
       },
     ],
     fen,
@@ -168,9 +171,10 @@ export const summarizeConversation = async ({
 };
 
 /**
- * Think Like a GM: given a FEN and Stockfish's top 3 lines, ask GPT to
- * simulate a Grandmaster thought process in 4 structured steps.
- * @param {{ fen: string, stockfishLines: Array, moveHistorySan: string[], elo: number, apiKey: string, model: string }} options
+ * Think Like a GM: given a FEN and Stockfish's top 3 lines, ask the
+ * configured AI (OpenAI or Gemini) to simulate a Grandmaster thought
+ * process in 4 structured steps.
+ * @param {{ fen: string, stockfishLines: Array, moveHistorySan: string[], elo: number, apiKey: string, model: string, provider?: 'openai'|'google' }} options
  * @returns {Promise<{ positionLabel, step1, step2, step3, step4, bestMove, bestMoveReason }>}
  */
 export const getGMThoughtProcess = async ({
@@ -180,9 +184,10 @@ export const getGMThoughtProcess = async ({
   elo = 1000,
   apiKey,
   model = "gpt-4o-mini",
+  provider = "openai",
 }) => {
   if (!apiKey) {
-    throw new Error("Please set your OpenAI API key in Settings first.");
+    throw new Error("Please set your AI API key in Settings first.");
   }
 
   // Format Stockfish lines for the prompt
@@ -249,44 +254,55 @@ Walk through the GM thought process in 4 concise steps. Keep every point to 1–
 
 Rules:
 - Use simple language for a ${elo} ELO student.
+- Language: ${languageInstruction()} This applies to every text value in the JSON (titles, points, ideas, verdicts, plans, reasons) — but keep the JSON keys in English and move fields (move, sequence, bestMove) in SAN.
 - step2.moves must use the exact moves from Stockfish lines above.
 - step3.lines must show actual move sequences from the Stockfish analysis.
 - bestMove must be the first move of Stockfish line 1.
 - Return ONLY raw JSON, nothing else.`;
 
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      messages: [
-        {
-          role: "system",
-          content:
-            "You are a Grandmaster chess coach. Always respond with valid JSON only.",
-        },
-        { role: "user", content: prompt },
-      ],
-      temperature: 0.4,
-      max_tokens: 1200,
-      response_format: { type: "json_object" },
-    }),
-  });
+  const systemPrompt =
+    "You are a Grandmaster chess coach. Always respond with valid JSON only.";
+  let raw;
 
-  if (!response.ok) {
-    const error = await response.json().catch(() => ({}));
-    throw new Error(error.error?.message || `API error: ${response.status}`);
+  if (provider === "google") {
+    raw = await generateGoogleText({
+      prompt: `${systemPrompt}\n\n${prompt}`,
+      apiKey,
+      model,
+    });
+  } else {
+    const response = await fetch("https://api.openai.com/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        messages: [
+          { role: "system", content: systemPrompt },
+          { role: "user", content: prompt },
+        ],
+        temperature: 0.4,
+        max_tokens: 1200,
+        response_format: { type: "json_object" },
+      }),
+    });
+
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error?.message || `API error: ${response.status}`);
+    }
+
+    const data = await response.json();
+    raw = data.choices?.[0]?.message?.content;
   }
 
-  const data = await response.json();
-  const raw = data.choices?.[0]?.message?.content;
   if (!raw) throw new Error("No response from AI.");
 
   try {
-    return JSON.parse(raw);
+    // Gemini often wraps JSON in a ```json fence despite instructions.
+    return JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ""));
   } catch {
     throw new Error("AI returned invalid JSON. Please try again.");
   }

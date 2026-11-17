@@ -1,11 +1,11 @@
 // ── Shared PGN → analyzed-archive-record pipeline ──────────────────────────
-// Used by both the single-paste import flow and the bulk Chess.com import
-// flow: parse PGN, replay to a moveHistory, run the existing Stockfish
+// Used by both the single-paste import flow and the bulk import flow
+// (Chess.com, Lichess, multi-game PGN files): parse PGN, replay to a moveHistory, run the existing Stockfish
 // analyzer, tag mistakes, and hash the move sequence for dedup.
 
 import { Chess } from "chess.js";
 
-import { analyzeFullGame } from "./analyzer";
+import { analyzeFullGame, getAnalysisDepth } from "./analyzer";
 import { hashMoveSequence } from "./game-archive-db";
 import { tagGame } from "./mistake-tagger";
 
@@ -41,7 +41,8 @@ export const buildRecordFromPgn = async (pgnText, onProgress, meta = {}) => {
     throw new Error("這盤棋太短，無法分析。");
   }
 
-  const report = await analyzeFullGame(moveHistory, 10, onProgress);
+  const depth = getAnalysisDepth();
+  const report = await analyzeFullGame(moveHistory, depth, onProgress);
   if (!report) {
     throw new Error("分析失敗，請再試一次。");
   }
@@ -55,7 +56,7 @@ export const buildRecordFromPgn = async (pgnText, onProgress, meta = {}) => {
     headers,
     moveHistory,
     analysis: { ...report, moveSummary: taggedMoveSummary },
-    depth: 10,
+    depth,
     name: `${headers.White || "White"} vs ${headers.Black || "Black"}`,
     source: meta.source || "manual",
     sourceId: meta.sourceId ?? null,

@@ -12,10 +12,13 @@ import GameReportDialog from "@/components/game-report-dialog";
 import MoveHistorySidebar from "@/components/move-history-sidebar";
 import OpeningDrillMode from "@/components/opening-drill-mode";
 import OpeningStatsPanel from "@/components/opening-stats-panel";
+import PositionInsightsPanel from "@/components/position-insights-panel";
 import PositionSetupDialog from "@/components/position-setup-dialog";
+import ProfileManagerDialog from "@/components/profile-manager-dialog";
 import PuzzleMode from "@/components/puzzle-mode";
 import SavedGamesDialog from "@/components/saved-games-dialog";
 import SettingsDialog from "@/components/settings-dialog";
+import SparringPanel from "@/components/sparring-panel";
 import TacticsNotebookDialog from "@/components/tactics-notebook-dialog";
 import TrainingPanel from "@/components/training-panel";
 import WeaknessDashboardDialog from "@/components/weakness-dashboard-dialog";
@@ -23,9 +26,12 @@ import useAiChat from "@/hooks/use-ai-chat";
 import { useChessClock, TIME_CONTROLS } from "@/hooks/use-chess-clock";
 import useDarkMode from "@/hooks/use-dark-mode";
 import useEngineCoach from "@/hooks/use-engine-coach";
+import useSparring from "@/hooks/use-sparring";
 import { migrateMoveHistory } from "@/lib/chess-helpers";
+import { startPlyBefore } from "@/lib/critical-moment";
 import { autoSave, loadAutoSave } from "@/lib/db";
 import { getBestMove } from "@/lib/engine";
+import { getArchivedGame } from "@/lib/game-archive-db";
 import { recordOpeningResult, detectOpening } from "@/lib/opening-stats";
 import { OPENINGS } from "@/lib/openings";
 import {
@@ -34,6 +40,7 @@ import {
   StockfishEngine,
 } from "@/lib/stockfish";
 import { toQuiz } from "@/lib/tactics-notebook";
+import useProfileStore from "@/store/use-profile-store";
 import useTacticsNotebookStore from "@/store/use-tactics-notebook-store";
 
 // ── Local helpers ─────────────────────────────────────────────────────────────
@@ -118,7 +125,37 @@ const App = () => {
     opponentReference.current = opponent;
   }, [opponent]);
   const triggerAIMoveReference = useRef(null);
+
+  // ── Coached play (陪練) ──────────────────────────────────────────────────
+  const sparring = useSparring();
+  const { startTurn: sparringStartTurn, markOver: sparringMarkOver } = sparring;
+  const [sparringOn, setSparringOn] = useState(false);
+  const sparringReference = useRef(false);
+  useEffect(() => {
+    sparringReference.current = sparringOn;
+  }, [sparringOn]);
   const [isAIThinking, setIsAIThinking] = useState(false);
+  const [profilesOpen, setProfilesOpen] = useState(false);
+  const activeProfileName = useProfileStore((s) => s.activeProfile()?.name);
+
+  // ── Right column: collapsible Engine / AI Coach panel ───────────────────
+  const [chatCollapsed, setChatCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem("chess-chat-collapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleChatCollapsed = useCallback(() => {
+    setChatCollapsed((previous) => {
+      try {
+        localStorage.setItem("chess-chat-collapsed", previous ? "0" : "1");
+      } catch {
+        /* storage unavailable — collapse just won't persist */
+      }
+      return !previous;
+    });
+  }, []);
 
   // ── Dark mode ────────────────────────────────────────────────────────────
   const { isDarkMode, toggleDarkMode } = useDarkMode();
@@ -190,9 +227,11 @@ const App = () => {
 
   const displayBoardArrows = trainingBoard.isTrainingActive
     ? trainingBoard.arrows
-    : showSuggestionArrow
-      ? bestMoveArrows
-      : [];
+    : sparringOn
+      ? sparring.hintArrows
+      : showSuggestionArrow
+        ? bestMoveArrows
+        : [];
 
   const displayBoardLastMove = trainingBoard.isTrainingActive
     ? null
@@ -209,6 +248,9 @@ const App = () => {
   const [customPuzzleSet, setCustomPuzzleSet] = useState(null);
   const tacticCards = useTacticsNotebookStore((s) => s.tacticCards);
   const fetchTacticCards = useTacticsNotebookStore((s) => s.fetchTacticCards);
+  const recordReviewResult = useTacticsNotebookStore(
+    (s) => s.recordReviewResult,
+  );
   useEffect(() => {
     fetchTacticCards();
   }, [fetchTacticCards]);
@@ -216,6 +258,7 @@ const App = () => {
   // ── Game report ──────────────────────────────────────────────────────────
   const [gameReport, setGameReport] = useState(null);
   const [gameReportOpen, setGameReportOpen] = useState(false);
+
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState(0);
   const [blunderReviewOpen, setBlunderReviewOpen] = useState(false);
@@ -229,9 +272,6 @@ const App = () => {
   // ── Chess clock ──────────────────────────────────────────────────────────
   const [clockEnabled, setClockEnabled] = useState(false);
   const [clockTimeControl, setClockTimeControl] = useState(TIME_CONTROLS[2]);
-
-  // ── Annotations ──────────────────────────────────────────────────────────
-  const [annotations, setAnnotations] = useState({});
 
   // ── Premove ──────────────────────────────────────────────────────────────
   const [premove, setPremove] = useState(null);
@@ -269,6 +309,7 @@ const App = () => {
   const {
     applyEvalScore,
     updateEvalBar,
+    evaluatePosition,
     engineLiveAnalyzePlayerMove,
     runThreatDetection,
     handleEngineAnalyze,
@@ -290,6 +331,55 @@ const App = () => {
     showMoveFeedback,
     showEngineLines,
   });
+
+  // ── Eval of the position on screen (eval bar + Position Insights) ───────
+  // Live: the regular eval. Review Mode: the post-game report's per-move
+  // eval when it covers this game, otherwise an on-demand engine eval of the
+  // reviewed position — only while the engine is idle, because analyze()
+  // aborts whatever is running (full-game analysis, the AI's move).
+  const displayFen = displayGame.fen();
+  const reportCoversGame =
+    gameReport?.evalHistory?.length === moveHistory.length + 1;
+  const [reviewEval, setReviewEval] = useState({ fen: null, score: null });
+
+  useEffect(() => {
+    if (viewIndex === null || reportCoversGame) return;
+    if (isAnalyzing || isAIThinking) return;
+    let cancelled = false;
+    evaluatePosition(displayFen)
+      .then((score) => {
+        if (!cancelled) setReviewEval({ fen: displayFen, score });
+      })
+      .catch(() => {
+        /* aborted by a newer engine request — nothing to show */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    viewIndex,
+    displayFen,
+    reportCoversGame,
+    isAnalyzing,
+    isAIThinking,
+    evaluatePosition,
+  ]);
+
+  const displayEval = useMemo(() => {
+    if (viewIndex === null) return evalScore;
+    if (reportCoversGame) {
+      const entry = gameReport.evalHistory[viewIndex + 1];
+      return entry ? { cp: Math.round(entry.score * 100), mate: null } : null;
+    }
+    return reviewEval.fen === displayFen ? reviewEval.score : null;
+  }, [
+    viewIndex,
+    evalScore,
+    reportCoversGame,
+    gameReport,
+    reviewEval,
+    displayFen,
+  ]);
 
   // ── AI board action callbacks (used by Google Gemini agent) ─────────────
   const handleAISetPosition = useCallback((newFen) => {
@@ -453,7 +543,6 @@ const App = () => {
         isAnalyzingRef.current = false;
         setPremove(null);
         premoveReference.current = null;
-        setAnnotations({});
         if (saved.boardOrientation) setBoardOrientation(saved.boardOrientation);
         if (saved.opponent) setOpponent(saved.opponent);
         if (saved.difficulty) setDifficulty(saved.difficulty);
@@ -516,7 +605,11 @@ const App = () => {
             uciTo = parsed.to;
             uciPromotion = parsed.promotion;
           } else {
-            const san = getBestMove(currentFen, difficulty);
+            // The minimax AI has no Elo setting — "elo-*" plays as hard.
+            const san = getBestMove(
+              currentFen,
+              difficulty.startsWith("elo-") ? "hard" : difficulty,
+            );
             if (!san) return;
             const temporaryGame = new Chess(currentFen);
             const mv = temporaryGame.move(san);
@@ -568,7 +661,12 @@ const App = () => {
             playSound("move");
           }
 
-          if (
+          if (sparringReference.current) {
+            // Coached play: no eval, no threat cards — the sparring coach
+            // looks at the student's next position on its own.
+            if (game.isGameOver()) sparringMarkOver();
+            else sparringStartTurn(game.fen(), move.san);
+          } else if (
             isLiveModeReference.current &&
             coachModeReference.current === "engine"
           ) {
@@ -624,6 +722,8 @@ const App = () => {
       updateEvalBar,
       runThreatDetection,
       evaluateLastMove,
+      sparringStartTurn,
+      sparringMarkOver,
     ],
   );
 
@@ -839,6 +939,31 @@ const App = () => {
 
       const postFen = game.fen();
 
+      if (sparringReference.current && opponent === "engine") {
+        // Coached play: the coach scores the move first, and may pause the
+        // game to offer a take-back before the engine replies.
+        const isOver = game.isGameOver();
+        sparring
+          .reviewMove({
+            preFen,
+            postFen,
+            uci: `${move.from}${move.to}${move.promotion ?? ""}`,
+            san: move.san,
+            moveNumber: Number(preFen.split(" ")[5]),
+            side: move.color,
+            isGameOver: isOver,
+          })
+          .then((decision) => {
+            if (decision === "takeback") handleUndoReference.current();
+            else if (!isOver) triggerAIMove(postFen, newMoveHistory);
+          })
+          .catch((error) => {
+            console.error("Sparring review failed:", error);
+            if (!isOver) triggerAIMove(postFen, newMoveHistory);
+          });
+        return move;
+      }
+
       if (isLiveMode && coachMode === "engine") {
         const playerAnalysis = engineLiveAnalyzePlayerMove(
           preFen,
@@ -877,6 +1002,7 @@ const App = () => {
       updateEvalBar,
       engineLiveAnalyzePlayerMove,
       evaluateLastMove,
+      sparring,
     ],
   );
 
@@ -904,6 +1030,34 @@ const App = () => {
       playSound("move");
     }
   }, []);
+  /**
+   * Coached play's take-back: undo the student's last move — and the
+   * engine's reply to it, if already played — then coach that position
+   * again. Works for any move, not only the mistakes that pause the game.
+   */
+  const handleSparringRetry = useCallback(() => {
+    const game = gameReference.current;
+    if (isAIThinking) return;
+    const myColor = playerColorReference.current[0];
+    const plies = game.turn() === myColor ? 2 : 1;
+    if (game.history().length < plies) return;
+    for (let index = 0; index < plies; index++) game.undo();
+    clearTimeout(aiTimeoutReference.current);
+    setViewIndex(null);
+    setFen(game.fen());
+    setMoveHistory((previous) => previous.slice(0, -plies));
+    setMoveQuality(null);
+    const history = game.history({ verbose: true });
+    const last = history.at(-1);
+    setLastMoveSquares(last ? { from: last.from, to: last.to } : null);
+    playSound("move");
+    sparring.retryTurn(game.fen(), last?.san ?? null);
+  }, [isAIThinking, sparring]);
+
+  const handleUndoReference = useRef(handleUndo);
+  useEffect(() => {
+    handleUndoReference.current = handleUndo;
+  }, [handleUndo]);
 
   // ── New game ─────────────────────────────────────────────────────────────
   const handleNewGame = useCallback(() => {
@@ -927,15 +1081,20 @@ const App = () => {
     clockReference.current.reset();
     setPremove(null);
     premoveReference.current = null;
-    setAnnotations({});
+    if (sparringReference.current) {
+      sparring.reset();
+      if (playerColorReference.current === "white") {
+        sparring.startTurn(gameReference.current.fen());
+      }
+    }
     if (playerColorReference.current === "black" && opponent !== "manual") {
       setTimeout(() => triggerAIMove(gameReference.current.fen(), []), 150);
     }
-  }, [opponent, triggerAIMove, isAnalyzingRef]);
+  }, [opponent, triggerAIMove, isAnalyzingRef, sparring]);
 
   // ── Load position from FEN/PGN ───────────────────────────────────────────
   const handleLoadPosition = useCallback(
-    ({ type, fen: loadFen, pgn, game: loadedGame }) => {
+    ({ type, fen: loadFen, pgn, game: loadedGame, keepOpponent = false }) => {
       clearTimeout(aiTimeoutReference.current);
       destroyStockfishEngine();
       try {
@@ -949,7 +1108,7 @@ const App = () => {
         // Custom positions are for trying out arbitrary moves and analyzing
         // each one — hand control of both sides to the player instead of
         // letting the engine/AI auto-reply.
-        setOpponent("manual");
+        if (!keepOpponent) setOpponent("manual");
         const hist = g.history({ verbose: true });
         const temporaryG = new Chess();
         const newHistory = hist.map((m) => {
@@ -963,6 +1122,9 @@ const App = () => {
         setMessages([]);
         setIsAIThinking(false);
         setEvalScore(null);
+        // Evaluate the loaded position right away — otherwise the eval bar
+        // and Position Insights stay blank until the first move.
+        updateEvalBar(g.fen());
         setGameReport(null);
         setIsAnalyzing(false);
         setAnalysisProgress(0);
@@ -970,7 +1132,6 @@ const App = () => {
         isAnalyzingRef.current = false;
         setPremove(null);
         premoveReference.current = null;
-        setAnnotations({});
         if (hist.length > 0) {
           const last = hist.at(-1);
           setLastMoveSquares({ from: last.from, to: last.to });
@@ -987,7 +1148,112 @@ const App = () => {
 
       return true;
     },
-    [triggerPostGameAnalysis, isAnalyzingRef, setOpponent],
+    [triggerPostGameAnalysis, isAnalyzingRef, setOpponent, updateEvalBar],
+  );
+
+  // ── Coached play: start / stop / start from a real game ─────────────────
+  // Coached play needs Stockfish as the opponent; an Elo-targeted strength
+  // unless one was already picked.
+  const prepareSparringOpponent = useCallback(() => {
+    setOpponent("engine");
+    if (!difficulty.startsWith("elo-")) setDifficulty("elo-1800");
+    setBestMoveArrows([]);
+    setIsLiveMode(true);
+    sparring.reset();
+    sparringReference.current = true;
+    setSparringOn(true);
+  }, [difficulty, sparring, setBestMoveArrows]);
+
+  // Coached play from a position already on the board (an imported game, a
+  // reviewed move): the student takes the side to move, Stockfish the other.
+  const sparFromGame = useCallback(
+    (g) => {
+      const color = g.turn() === "w" ? "white" : "black";
+      setPlayerColor(color);
+      playerColorReference.current = color;
+      setBoardOrientation(color);
+      handleLoadPosition({ game: g, keepOpponent: true });
+      prepareSparringOpponent();
+      sparring.startTurn(g.fen(), g.history().at(-1) ?? null);
+    },
+    [handleLoadPosition, prepareSparringOpponent, sparring],
+  );
+
+  const handleStartSparring = useCallback(() => {
+    // Reviewing an earlier move: play on from the position on screen.
+    if (viewIndex !== null) {
+      const g = new Chess();
+      for (const m of moveHistory.slice(0, viewIndex + 1)) g.move(m.san);
+      sparFromGame(g);
+      return;
+    }
+    const game = gameReference.current;
+    // A loaded game (Manual opponent) part-way through: take over whichever
+    // side is to move. A game already against the engine keeps its colors.
+    if (opponent === "manual" && moveHistory.length > 0 && !game.isGameOver()) {
+      const g = new Chess();
+      for (const m of moveHistory) g.move(m.san);
+      sparFromGame(g);
+      return;
+    }
+    prepareSparringOpponent();
+    if (game.isGameOver()) {
+      sparring.markOver();
+      return;
+    }
+    if (game.turn() === playerColorReference.current[0]) {
+      sparring.startTurn(game.fen());
+    } else {
+      // Let the opponent switch to Stockfish settle before it moves.
+      setTimeout(
+        () => triggerAIMoveReference.current?.(game.fen(), moveHistory),
+        150,
+      );
+    }
+  }, [
+    viewIndex,
+    moveHistory,
+    opponent,
+    sparFromGame,
+    prepareSparringOpponent,
+    sparring,
+  ]);
+
+  const handleStopSparring = useCallback(() => {
+    sparringReference.current = false;
+    setSparringOn(false);
+    sparring.stop();
+    updateEvalBar(gameReference.current.fen());
+  }, [sparring, updateEvalBar]);
+
+  /**
+   * Coached play from a Tactics Notebook card: replay the real game to two
+   * moves before the mistake, so the student has to steer into the critical
+   * moment themselves, then play it out against Stockfish.
+   */
+  const handleSparFromCard = useCallback(
+    async (card) => {
+      const record = await getArchivedGame(card.gameId).catch(() => null);
+      const summary = record?.analysis?.moveSummary ?? [];
+      const mistakePly = summary.findIndex(
+        (m) => m.moveNum === card.moveNum && m.side === card.side,
+      );
+      const g = new Chess();
+      if (mistakePly >= 0 && record.moveHistory?.length >= mistakePly) {
+        for (const m of record.moveHistory.slice(
+          0,
+          startPlyBefore(mistakePly),
+        )) {
+          g.move(m.san);
+        }
+      } else {
+        g.load(card.preFen);
+      }
+
+      setTacticsNotebookOpen(false);
+      sparFromGame(g);
+    },
+    [sparFromGame],
   );
 
   // ── Copy PGN ─────────────────────────────────────────────────────────────
@@ -995,18 +1261,6 @@ const App = () => {
     navigator.clipboard
       .writeText(gameReference.current.pgn())
       .catch(console.error);
-  }, []);
-
-  // ── Annotation change ────────────────────────────────────────────────────
-  const handleAnnotationChange = useCallback((index, text) => {
-    setAnnotations((previous) => {
-      if (!text) {
-        const next = { ...previous };
-        delete next[index];
-        return next;
-      }
-      return { ...previous, [index]: text };
-    });
   }, []);
 
   // ── Load endgame scenario ────────────────────────────────────────────────
@@ -1027,10 +1281,30 @@ const App = () => {
     }
   }, [opponent]);
 
+  // ── Player names shown beside the board ─────────────────────────────────
+  // From the loaded PGN's headers when present (chess.js fills missing ones
+  // with "?"); otherwise from the current mode.
+  const headers = gameReference.current.getHeaders?.() || {};
+  const header = (key) =>
+    headers[key] && headers[key] !== "?" ? headers[key] : null;
+  const fallbackName = (color) => {
+    if (opponent === "manual") return color === "w" ? "白方" : "黑方";
+    if (color === playerColor[0]) return activeProfileName || "你";
+    const level =
+      { easy: "簡單", medium: "中等", hard: "困難" }[difficulty] ??
+      difficulty.replace("elo-", "Elo ");
+    return `${opponent === "engine" ? "Stockfish" : "AI"}（${level || difficulty}）`;
+  };
+  const playerNames = {
+    w: { name: header("White") || fallbackName("w"), elo: header("WhiteElo") },
+    b: { name: header("Black") || fallbackName("b"), elo: header("BlackElo") },
+  };
+
   // ── Render ───────────────────────────────────────────────────────────────
   return (
     <div className="flex flex-col h-screen">
       <ControlBar
+        onManageProfiles={() => setProfilesOpen(true)}
         isLiveMode={isLiveMode}
         onToggleLiveMode={setIsLiveMode}
         onNewGame={handleNewGame}
@@ -1041,7 +1315,13 @@ const App = () => {
         onOpenTacticsNotebook={() => setTacticsNotebookOpen(true)}
         onOpenLichess={handleOpenLichess}
         opponent={opponent}
-        onOpponentChange={setOpponent}
+        onOpponentChange={(next) => {
+          setOpponent(next);
+          // Elo targets only exist for Stockfish.
+          if (next !== "engine" && difficulty.startsWith("elo-")) {
+            setDifficulty("hard");
+          }
+        }}
         difficulty={difficulty}
         onDifficultyChange={setDifficulty}
         isDarkMode={isDarkMode}
@@ -1063,10 +1343,10 @@ const App = () => {
           <MoveHistorySidebar
             game={gameReference.current}
             moveHistory={moveHistory}
-            evalScore={evalScore}
+            evalScore={displayEval}
             moveQuality={moveQuality}
-            showEvalBar={showEvalBar}
-            showMoveFeedback={showMoveFeedback}
+            showEvalBar={showEvalBar && !sparringOn}
+            showMoveFeedback={showMoveFeedback && !sparringOn}
             viewIndex={viewIndex}
             onJumpToMove={handleJumpToMove}
             onExitReview={handleExitReview}
@@ -1075,24 +1355,24 @@ const App = () => {
             onFlipBoard={() =>
               setBoardOrientation((o) => (o === "white" ? "black" : "white"))
             }
-            onUndo={handleUndo}
+            onUndo={sparringOn ? handleSparringRetry : handleUndo}
             onCopyPgn={handleCopyPgn}
             isAnalyzing={isAnalyzing}
             analysisProgress={analysisProgress}
             gameReport={gameReport}
             onViewReport={() => setGameReportOpen(true)}
+            onAnalyzeGame={() => triggerPostGameAnalysis(moveHistory)}
             clockEnabled={clockEnabled}
             timeWhite={clock.timeWhite}
             timeBlack={clock.timeBlack}
             currentTurn={gameReference.current.turn()}
             clockFlagged={clock.flagged}
-            annotations={annotations}
-            onAnnotationChange={handleAnnotationChange}
           />
         </div>
 
         <div className="flex items-center justify-center bg-background overflow-hidden p-4">
           <BoardPanel
+            playerNames={playerNames}
             game={displayBoardGame}
             onMove={handleMove}
             lastMoveSquares={displayBoardLastMove}
@@ -1124,26 +1404,61 @@ const App = () => {
               tokenStats={tokenStats}
               setMessages={setMessages}
             />
-          ) : (
-            <ChatPanel
-              messages={messages}
-              onSendMessage={handleSendMessage}
-              isLoading={isLoading}
-              coachMode={coachMode}
-              onCoachModeChange={setCoachMode}
-              isLiveMode={isLiveMode}
-              onEngineAnalyze={handleEngineAnalyze}
-              onEngineBestMove={handleEngineBestMove}
-              onEngineHint={handleEngineHint}
-              onThinkLikeGM={() => {
-                setCoachMode("ai");
-                handleThinkLikeGM(moveHistory.map((m) => m.san));
-              }}
-              onAskAI={handleAskAI}
-              onLearnWithAI={handleLearnWithAI}
-              tokenStats={tokenStats}
-              showEngineLines={showEngineLines}
+          ) : sparringOn ? (
+            <SparringPanel
+              sparring={sparring}
+              game={gameReference.current}
+              opponentLabel={fallbackName(playerColor === "white" ? "b" : "w")}
+              isReviewing={viewIndex !== null}
+              onRetry={handleSparringRetry}
+              onExitReview={handleExitReview}
+              onExit={handleStopSparring}
             />
+          ) : (
+            <div className="flex flex-col h-full">
+              <button
+                type="button"
+                onClick={handleStartSparring}
+                className="shrink-0 flex items-center justify-center gap-1.5 px-3 py-2 border-b border-l border-border bg-primary/10 hover:bg-primary/20 text-xs font-semibold text-primary transition-colors"
+                title="和 Stockfish 下棋：隱藏評估，教練只在關鍵時刻提問"
+              >
+                {viewIndex === null
+                  ? "🎯 開始陪練模式"
+                  : "🎯 從這個局面開始陪練"}
+              </button>
+              {/* Collapsing the chat hands its space to Position Insights. */}
+              <div
+                className={`flex flex-col ${chatCollapsed ? "flex-1 min-h-0" : "shrink-0 max-h-[45%]"}`}
+              >
+                <PositionInsightsPanel
+                  fen={displayFen}
+                  evalScore={displayEval}
+                />
+              </div>
+              <div className={chatCollapsed ? "shrink-0" : "flex-1 min-h-0"}>
+                <ChatPanel
+                  collapsed={chatCollapsed}
+                  onToggleCollapsed={toggleChatCollapsed}
+                  messages={messages}
+                  onSendMessage={handleSendMessage}
+                  isLoading={isLoading}
+                  coachMode={coachMode}
+                  onCoachModeChange={setCoachMode}
+                  isLiveMode={isLiveMode}
+                  onEngineAnalyze={handleEngineAnalyze}
+                  onEngineBestMove={handleEngineBestMove}
+                  onEngineHint={handleEngineHint}
+                  onThinkLikeGM={() => {
+                    setCoachMode("ai");
+                    handleThinkLikeGM(moveHistory.map((m) => m.san));
+                  }}
+                  onAskAI={handleAskAI}
+                  onLearnWithAI={handleLearnWithAI}
+                  tokenStats={tokenStats}
+                  showEngineLines={showEngineLines}
+                />
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -1202,9 +1517,18 @@ const App = () => {
         }}
       />
 
+      <ProfileManagerDialog
+        open={profilesOpen}
+        onOpenChange={setProfilesOpen}
+      />
+
       <WeaknessDashboardDialog
         open={weaknessDashboardOpen}
         onClose={() => setWeaknessDashboardOpen(false)}
+        onManageProfiles={() => {
+          setWeaknessDashboardOpen(false);
+          setProfilesOpen(true);
+        }}
         onPracticeTheme={(theme) => {
           // Prefer the player's own real mistakes for this theme (Tactics
           // Notebook) over the generic curated catalog when any exist.
@@ -1227,6 +1551,7 @@ const App = () => {
           setTacticsNotebookOpen(false);
           setPuzzleOpen(true);
         }}
+        onSpar={handleSparFromCard}
       />
 
       {puzzleOpen && (
@@ -1238,6 +1563,7 @@ const App = () => {
           }}
           initialTheme={initialPuzzleTheme}
           customQuizzes={customPuzzleSet}
+          onQuizResult={customPuzzleSet ? recordReviewResult : null}
         />
       )}
       {openingDrillOpen && (

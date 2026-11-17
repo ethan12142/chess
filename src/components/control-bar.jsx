@@ -17,8 +17,10 @@ import {
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
+import ProfileSwitcher from "@/components/profile-switcher";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { ELO_LEVELS } from "@/lib/stockfish";
 
 // ── Simple dropdown component ─────────────────────────────────────────────
 /**
@@ -116,6 +118,17 @@ const DIFFICULTY_OPTIONS = [
   { value: "hard", label: "Hard", desc: "~1800 ELO" },
 ];
 
+// Only Stockfish can be held to a target Elo; the minimax "AI" opponent
+// keeps the three coarse levels.
+const ENGINE_DIFFICULTY_OPTIONS = [
+  ...DIFFICULTY_OPTIONS,
+  ...ELO_LEVELS.map((elo) => ({
+    value: `elo-${elo}`,
+    label: `Elo ${elo}`,
+    desc: "Stockfish 限制棋力",
+  })),
+];
+
 // ── ControlBar ─────────────────────────────────────────────────────────────
 /**
  *
@@ -137,6 +150,7 @@ const ControlBar = ({
   onDifficultyChange,
   isDarkMode,
   onToggleDarkMode,
+  onManageProfiles,
   // Train
 }) => (
   <div className="flex items-center justify-between px-4 py-2 border-b border-border bg-card gap-2 flex-wrap">
@@ -145,6 +159,7 @@ const ControlBar = ({
       <span className="text-base font-bold tracking-tight text-primary">
         ♟ Chess King
       </span>
+      <ProfileSwitcher onManage={onManageProfiles} />
     </div>
 
     {/* Center — controls */}
@@ -162,7 +177,11 @@ const ControlBar = ({
       {opponent !== "manual" && (
         <Dropdown
           label="Difficulty"
-          options={DIFFICULTY_OPTIONS}
+          options={
+            opponent === "engine"
+              ? ENGINE_DIFFICULTY_OPTIONS
+              : DIFFICULTY_OPTIONS
+          }
           value={difficulty}
           onChange={onDifficultyChange}
         />
