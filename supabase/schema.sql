@@ -20,3 +20,7 @@ create policy "own rows" on public.sync_records
   for all
   using (auth.uid() = user_id)
   with check (auth.uid() = user_id);
+
+-- Needed when the project was created with "Grant API access to new tables
+-- automatically" unchecked; harmless otherwise. RLS above still applies.
+grant select, insert, update, delete on public.sync_records to authenticated;
