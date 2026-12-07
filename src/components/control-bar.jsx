@@ -121,12 +121,15 @@ const DIFFICULTY_OPTIONS = [
 // Only Stockfish can be held to a target Elo; the minimax "AI" opponent
 // keeps the three coarse levels.
 const ENGINE_DIFFICULTY_OPTIONS = [
-  ...DIFFICULTY_OPTIONS,
+  ...DIFFICULTY_OPTIONS.filter((o) => o.value !== "hard"),
   ...ELO_LEVELS.map((elo) => ({
     value: `elo-${elo}`,
     label: `Elo ${elo}`,
     desc: "Stockfish 限制棋力",
   })),
+  // For Stockfish, "hard" is the unrestricted engine (Skill 20) — far above
+  // any Elo level, so list it last under an honest label.
+  { value: "hard", label: "Max", desc: "Stockfish 全力 (~3000+)" },
 ];
 
 // ── ControlBar ─────────────────────────────────────────────────────────────

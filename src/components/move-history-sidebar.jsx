@@ -7,11 +7,12 @@ import {
   ChevronRight,
   X,
   Copy,
+  Check,
   BarChart2,
   Loader2,
   Timer,
 } from "lucide-react";
-import { useRef, useEffect, useMemo } from "react";
+import { useRef, useEffect, useMemo, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -210,6 +211,19 @@ const MoveHistorySidebar = ({
   clockFlagged = null,
 }) => {
   const { capturedPts } = useMemo(() => getCapturedPieces(game), [game]);
+  const [pgnCopied, setPgnCopied] = useState(false);
+  const copiedTimeoutReference = useRef(null);
+  useEffect(() => () => clearTimeout(copiedTimeoutReference.current), []);
+  const handleCopyClick = async () => {
+    const ok = await onCopyPgn?.();
+    if (!ok) return;
+    setPgnCopied(true);
+    clearTimeout(copiedTimeoutReference.current);
+    copiedTimeoutReference.current = setTimeout(
+      () => setPgnCopied(false),
+      1500,
+    );
+  };
   // Post-game analysis needs at least 4 plies (see triggerPostGameAnalysis).
   const canAnalyze = Boolean(onAnalyzeGame) && moveHistory.length >= 4;
   const reportIsStale =
@@ -326,11 +340,15 @@ const MoveHistorySidebar = ({
           <Button
             variant="ghost"
             size="sm"
-            onClick={onCopyPgn}
-            title="Copy game as PGN"
+            onClick={handleCopyClick}
+            title={pgnCopied ? "Copied!" : "Copy game as PGN"}
             className="text-muted-foreground h-7 px-2 text-xs"
           >
-            <Copy className="h-3 w-3" />
+            {pgnCopied ? (
+              <Check className="h-3 w-3 text-green-500" />
+            ) : (
+              <Copy className="h-3 w-3" />
+            )}
           </Button>
         )}
       </div>

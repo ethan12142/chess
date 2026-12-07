@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronDown,
+  Compass,
   ChevronRight,
   Lightbulb,
   Loader2,
@@ -23,6 +24,7 @@ import {
   getModel,
   getProvider,
 } from "@/hooks/use-ai-chat";
+import { describeScan, scanPosition } from "@/lib/board-scan";
 import { pvToSan } from "@/lib/chess-helpers";
 import { VERDICT_LABELS } from "@/lib/critical-moment";
 import { explainMoment, guideCriticalMoment } from "@/lib/sparring-ai";
@@ -197,6 +199,29 @@ const CoachGuide = ({ sparring, game }) => {
   );
 };
 
+// ── Small two-way toggle ────────────────────────────────────────────────
+const SegmentRow = ({ label, value, onChange, options }) => (
+  <div className="flex items-center gap-2 text-xs">
+    <span className="w-8 shrink-0 text-muted-foreground">{label}</span>
+    <div className="flex gap-1 p-0.5 rounded-md bg-secondary">
+      {options.map(([key, text]) => (
+        <button
+          key={key}
+          type="button"
+          onClick={() => value !== key && onChange?.(key)}
+          className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+            value === key
+              ? "bg-card text-foreground shadow-sm"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
 // ── Moments worth keeping: critical positions and real mistakes ─────────
 const isNotable = (m) =>
   m.critical || ["inaccuracy", "mistake", "blunder"].includes(m.verdict);
@@ -227,6 +252,11 @@ const LogRow = ({ moment }) => {
               : `（用了 ${moment.hintsUsed} 個提示）`}
           </span>
         )}
+        {moment.scanUsed && !moment.hintsUsed && (
+          <span className="text-[10px] text-muted-foreground">
+            （看了局面重點）
+          </span>
+        )}
         {moment.retried && (
           <span className="text-[10px] text-muted-foreground">
             （已悔棋重下）
@@ -238,6 +268,50 @@ const LogRow = ({ moment }) => {
           <MomentDetails moment={moment} />
         </div>
       )}
+    </div>
+  );
+};
+
+const SCAN_STYLES = {
+  danger: "border-rose-500/30 bg-rose-500/10",
+  chance: "border-emerald-500/30 bg-emerald-500/10",
+  tip: "border-border bg-background/60",
+};
+const SCAN_ICONS = { danger: "⚠️", chance: "👀", tip: "💡" };
+
+// ── "Where do I start?": board facts to look at, never the move itself ────
+const ThinkingScan = ({ sparring, game }) => {
+  if (!sparring.scanShown) {
+    return (
+      <button
+        type="button"
+        onClick={sparring.showScan}
+        className="text-[11px] text-primary flex items-center gap-1 hover:underline"
+      >
+        <Compass className="h-3 w-3" />
+        不知道從哪下手？看局面重點（不會給答案）
+      </button>
+    );
+  }
+  const last = game.history({ verbose: true }).at(-1);
+  const lines = describeScan(
+    scanPosition(game.fen(), last ? { to: last.to, san: last.san } : null),
+  );
+  return (
+    <div className="space-y-1">
+      <p className="text-[11px] font-semibold text-foreground flex items-center gap-1">
+        <Compass className="h-3 w-3 text-primary" />
+        局面重點：依序檢查這些，答案要自己找
+      </p>
+      {lines.map((line) => (
+        <p
+          key={line.text}
+          className={`text-xs text-foreground rounded-md border px-2 py-1.5 flex gap-1.5 ${SCAN_STYLES[line.tone]}`}
+        >
+          <span className="shrink-0">{SCAN_ICONS[line.tone]}</span>
+          <span>{line.text}</span>
+        </p>
+      ))}
     </div>
   );
 };
@@ -254,7 +328,12 @@ export default function SparringPanel({
   isReviewing = false,
   onExitReview,
   onRetry,
+  opponentMode = "engine",
+  onOpponentModeChange,
+  playerColor = "white",
+  onPlayerColorChange,
 }) {
+  const selfPlay = opponentMode === "self";
   const { phase, critical, isRetry, result, log, thoughts, setThoughts } =
     sparring;
   const [showRefutation, setShowRefutation] = useState(false);
@@ -299,6 +378,35 @@ export default function SparringPanel({
           Undo（會連對手的回應一起收回）。
         </p>
 
+        <div className="space-y-1.5">
+          <SegmentRow
+            label="對手"
+            value={opponentMode}
+            onChange={onOpponentModeChange}
+            options={[
+              ["engine", "Stockfish"],
+              ["self", "我自己下"],
+            ]}
+          />
+          {selfPlay && (
+            <SegmentRow
+              label="教我"
+              value={playerColor}
+              onChange={onPlayerColorChange}
+              options={[
+                ["white", "白方"],
+                ["black", "黑方"],
+              ]}
+            />
+          )}
+          {selfPlay && (
+            <p className="text-[11px] text-muted-foreground">
+              兩邊都由你下；教練只看「
+              {playerColor === "white" ? "白方" : "黑方"}」的棋。
+            </p>
+          )}
+        </div>
+
         {isReviewing && (
           <section className="rounded-lg border border-sky-500/40 bg-sky-500/10 p-3 space-y-2">
             <p className="text-xs text-foreground">
@@ -323,11 +431,14 @@ export default function SparringPanel({
           </p>
         )}
         {phase === "your-turn" && (
-          <p className="text-sm text-foreground">
-            {isRetry
-              ? "再想一次：這次先找對手的威脅。"
-              : "輪到你。這步不算關鍵，照你的想法下；下錯了教練會叫停。"}
-          </p>
+          <div className="space-y-2">
+            <p className="text-sm text-foreground">
+              {isRetry
+                ? "再想一次：這次先找對手的威脅。"
+                : "輪到你。這步不算關鍵，照你的想法下；下錯了教練會叫停。"}
+            </p>
+            <ThinkingScan sparring={sparring} game={game} />
+          </div>
         )}
         {phase === "checking" && (
           <p className="text-sm text-muted-foreground flex items-center gap-1.5">
@@ -336,7 +447,11 @@ export default function SparringPanel({
           </p>
         )}
         {phase === "opponent" && (
-          <p className="text-sm text-muted-foreground">對手思考中…</p>
+          <p className="text-sm text-muted-foreground">
+            {selfPlay
+              ? `換你幫對手（${playerColor === "white" ? "黑方" : "白方"}）走一步。教練不看對手那方。`
+              : "對手思考中…"}
+          </p>
         )}
         {phase === "over" && (
           <p className="text-sm text-foreground">
@@ -367,6 +482,8 @@ export default function SparringPanel({
               className="text-xs min-h-[64px]"
             />
 
+            <ThinkingScan sparring={sparring} game={game} />
+
             {/* Escalating hints: kind of move → which piece → the answer */}
             {hints.slice(0, hintLevel).map((hint, index) => (
               <p
@@ -390,7 +507,7 @@ export default function SparringPanel({
               >
                 <Lightbulb className="h-3 w-3" />
                 {hintLevel === 0
-                  ? "給我一點提示（1/3）"
+                  ? "還是卡住？提示最好的那步（1/3）"
                   : hintLevel === 1
                     ? "還是想不到，再多一點（2/3）"
                     : "直接告訴我答案（3/3）"}
@@ -460,7 +577,9 @@ export default function SparringPanel({
                     ? "照答案走對了，記住這個模式。"
                     : result.hintsUsed > 0
                       ? "靠提示找到了！"
-                      : "關鍵時刻自己下對了！"}
+                      : result.scanUsed
+                        ? "看了局面重點，自己找到了！"
+                        : "關鍵時刻自己下對了！"}
                 </span>
               )}
             </p>

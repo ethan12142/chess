@@ -5,7 +5,7 @@
  * Difficulty → Skill Level + movetime mapping:
  * easy   → Skill Level  3,  movetime  150 ms
  * medium → Skill Level 12,  movetime  800 ms
- * hard   → Skill Level 20,  movetime 2000 ms
+ * hard   → Skill Level 20,  movetime 2000 ms (full strength, no limit)
  * elo-N  → UCI_LimitStrength + UCI_Elo N (1320–3190), movetime 1000 ms
  *
  * UCI_Elo is Stockfish's own scale (calibrated against engine rating
@@ -26,7 +26,7 @@ const MIN_ELO = 1320;
 const MAX_ELO = 3190;
 
 /** The Elo-targeted strengths offered in the opponent menu. */
-export const ELO_LEVELS = [1400, 1600, 1800, 2000, 2200];
+export const ELO_LEVELS = [1400, 1600, 1800, 2000, 2200, 2400, 2600, 2800];
 
 /**
  * The target Elo of an "elo-2000"-style difficulty (clamped to what

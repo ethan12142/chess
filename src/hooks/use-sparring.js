@@ -42,6 +42,12 @@ const useSparring = () => {
   useEffect(() => {
     hintLevelReference.current = hintLevel;
   }, [hintLevel]);
+  // Whether the student opened the "where do I start" scan this turn.
+  const [scanShown, setScanShown] = useState(false);
+  const scanShownReference = useRef(false);
+  useEffect(() => {
+    scanShownReference.current = scanShown;
+  }, [scanShown]);
   // The opponent's move that led to the current turn (for the AI guide).
   const [lastOpponentSan, setLastOpponentSan] = useState(null);
 
@@ -75,6 +81,7 @@ const useSparring = () => {
     setThoughts("");
     setHints([]);
     setHintLevel(0);
+    setScanShown(false);
     setLastOpponentSan(opponentSan);
     const promise = engine().analyze(fen, DEPTH, MULTI_PV);
     turnReference.current = { fen, promise, lines: null };
@@ -132,6 +139,7 @@ const useSparring = () => {
           : [],
         thoughts: thoughtsReference.current,
         hintsUsed: hintLevelReference.current,
+        scanUsed: scanShownReference.current,
         retry: false,
       };
       setResult(moment);
@@ -187,6 +195,9 @@ const useSparring = () => {
     [startTurn],
   );
 
+  /** The other side is to move (the student moves it themself, or the engine does). */
+  const awaitOpponent = useCallback(() => setPhase("opponent"), []);
+
   /** The game ended on the opponent's move. */
   const markOver = useCallback(() => setPhase("over"), []);
 
@@ -207,6 +218,7 @@ const useSparring = () => {
     setIsRetry(false);
     setHints([]);
     setHintLevel(0);
+    setScanShown(false);
   }, []);
 
   /** Free the engine worker when coached play is switched off. */
@@ -221,6 +233,9 @@ const useSparring = () => {
     () => setHintLevel((level) => Math.min(level + 1, 3)),
     [],
   );
+
+  /** Open the thinking-direction scan (never reveals the move). */
+  const showScan = useCallback(() => setScanShown(true), []);
 
   /** Engine facts about the current turn, for the AI guide. */
   const turnContext = () => ({
@@ -247,6 +262,7 @@ const useSparring = () => {
     reviewMove,
     decide,
     retryTurn,
+    awaitOpponent,
     markOver,
     reset,
     stop,
@@ -254,6 +270,8 @@ const useSparring = () => {
     hintLevel,
     nextHint,
     hintArrows,
+    scanShown,
+    showScan,
     turnContext,
   };
 };

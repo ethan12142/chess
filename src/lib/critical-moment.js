@@ -132,7 +132,14 @@ export const shouldOfferTakeback = (assessment) =>
 export const startPlyBefore = (mistakePly, movesBefore = 2) =>
   Math.max(mistakePly % 2, mistakePly - movesBefore * 2);
 
-const PIECE_ZH = { p: "兵", n: "馬", b: "象", r: "車", q: "后", k: "王" };
+export const PIECE_ZH = {
+  p: "兵",
+  n: "馬",
+  b: "象",
+  r: "車",
+  q: "后",
+  k: "王",
+};
 
 /**
  * Three escalating hints toward the engine's best move, all derived from the

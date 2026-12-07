@@ -22,7 +22,7 @@ import SparringPanel from "@/components/sparring-panel";
 import TacticsNotebookDialog from "@/components/tactics-notebook-dialog";
 import TrainingPanel from "@/components/training-panel";
 import WeaknessDashboardDialog from "@/components/weakness-dashboard-dialog";
-import useAiChat from "@/hooks/use-ai-chat";
+import useAiChat, { getApiKey } from "@/hooks/use-ai-chat";
 import { useChessClock, TIME_CONTROLS } from "@/hooks/use-chess-clock";
 import useDarkMode from "@/hooks/use-dark-mode";
 import useEngineCoach from "@/hooks/use-engine-coach";
@@ -44,8 +44,6 @@ import useProfileStore from "@/store/use-profile-store";
 import useTacticsNotebookStore from "@/store/use-tactics-notebook-store";
 
 // ── Local helpers ─────────────────────────────────────────────────────────────
-const getApiKey = () => localStorage.getItem("chess-coach-api-key") || "";
-
 // Board-display visibility settings (Eval Bar / Engine Lines / Suggestion
 // Arrow / Move Feedback) — live-apply toggles, default on, persisted to
 // localStorage. Kept as real React state (unlike the API-key/ELO settings,
@@ -131,6 +129,9 @@ const App = () => {
   const { startTurn: sparringStartTurn, markOver: sparringMarkOver } = sparring;
   const [sparringOn, setSparringOn] = useState(false);
   const sparringReference = useRef(false);
+  // Who plays the other side in coached play: Stockfish, or the student
+  // themself (both sides by hand, coaching only their own side).
+  const [sparringOpponent, setSparringOpponent] = useState("engine");
   useEffect(() => {
     sparringReference.current = sparringOn;
   }, [sparringOn]);
@@ -845,6 +846,16 @@ const App = () => {
 
       if (viewIndexReference.current !== null) return false;
 
+      // Both sides by hand: hold the board while the coach checks the
+      // student's move or waits on the take-back choice.
+      if (
+        sparringReference.current &&
+        opponent === "manual" &&
+        ["checking", "feedback"].includes(sparring.phase)
+      ) {
+        return false;
+      }
+
       // Queue if not player's turn
       if (
         opponent !== "manual" &&
@@ -938,6 +949,32 @@ const App = () => {
       }
 
       const postFen = game.fen();
+
+      if (sparringReference.current && opponent === "manual") {
+        // Coached play, both sides by hand: only the student's own side is
+        // coached; the other side's moves just hand the turn back.
+        const isOver = game.isGameOver();
+        if (move.color !== playerColorReference.current[0]) {
+          if (isOver) sparring.markOver();
+          else sparring.startTurn(postFen, move.san);
+          return move;
+        }
+        sparring
+          .reviewMove({
+            preFen,
+            postFen,
+            uci: `${move.from}${move.to}${move.promotion ?? ""}`,
+            san: move.san,
+            moveNumber: Number(preFen.split(" ")[5]),
+            side: move.color,
+            isGameOver: isOver,
+          })
+          .then((decision) => {
+            if (decision === "takeback") handleUndoReference.current();
+          })
+          .catch((error) => console.error("Sparring review failed:", error));
+        return move;
+      }
 
       if (sparringReference.current && opponent === "engine") {
         // Coached play: the coach scores the move first, and may pause the
@@ -1085,6 +1122,8 @@ const App = () => {
       sparring.reset();
       if (playerColorReference.current === "white") {
         sparring.startTurn(gameReference.current.fen());
+      } else if (opponent === "manual") {
+        sparring.awaitOpponent();
       }
     }
     if (playerColorReference.current === "black" && opponent !== "manual") {
@@ -1155,14 +1194,18 @@ const App = () => {
   // Coached play needs Stockfish as the opponent; an Elo-targeted strength
   // unless one was already picked.
   const prepareSparringOpponent = useCallback(() => {
-    setOpponent("engine");
-    if (!difficulty.startsWith("elo-")) setDifficulty("elo-1800");
+    if (sparringOpponent === "self") {
+      setOpponent("manual");
+    } else {
+      setOpponent("engine");
+      if (!difficulty.startsWith("elo-")) setDifficulty("elo-1800");
+    }
     setBestMoveArrows([]);
     setIsLiveMode(true);
     sparring.reset();
     sparringReference.current = true;
     setSparringOn(true);
-  }, [difficulty, sparring, setBestMoveArrows]);
+  }, [difficulty, sparring, setBestMoveArrows, sparringOpponent]);
 
   // Coached play from a position already on the board (an imported game, a
   // reviewed move): the student takes the side to move, Stockfish the other.
@@ -1203,6 +1246,8 @@ const App = () => {
     }
     if (game.turn() === playerColorReference.current[0]) {
       sparring.startTurn(game.fen());
+    } else if (sparringOpponent === "self") {
+      sparring.awaitOpponent();
     } else {
       // Let the opponent switch to Stockfish settle before it moves.
       setTimeout(
@@ -1217,7 +1262,52 @@ const App = () => {
     sparFromGame,
     prepareSparringOpponent,
     sparring,
+    sparringOpponent,
   ]);
+
+  // Switch the other side between Stockfish and "I'll move it myself"
+  // mid-game, without losing the position.
+  const handleSparringOpponentChange = useCallback(
+    (mode) => {
+      setSparringOpponent(mode);
+      const game = gameReference.current;
+      const myTurn = game.turn() === playerColorReference.current[0];
+      if (mode === "self") {
+        clearTimeout(aiTimeoutReference.current);
+        setOpponent("manual");
+        if (!myTurn && !game.isGameOver()) sparring.awaitOpponent();
+        return;
+      }
+      setOpponent("engine");
+      if (!difficulty.startsWith("elo-")) setDifficulty("elo-1800");
+      if (!myTurn && !game.isGameOver()) {
+        sparring.awaitOpponent();
+        // Let the opponent switch settle before Stockfish moves.
+        setTimeout(
+          () => triggerAIMoveReference.current?.(game.fen(), moveHistory),
+          150,
+        );
+      }
+    },
+    [difficulty, sparring, moveHistory],
+  );
+
+  // Which side gets coached, when playing both sides by hand.
+  const handleSparringSideChange = useCallback(
+    (color) => {
+      setPlayerColor(color);
+      playerColorReference.current = color;
+      setBoardOrientation(color);
+      const game = gameReference.current;
+      if (game.isGameOver()) return;
+      if (game.turn() === color[0]) {
+        sparring.startTurn(game.fen(), game.history().at(-1) ?? null);
+      } else {
+        sparring.awaitOpponent();
+      }
+    },
+    [sparring],
+  );
 
   const handleStopSparring = useCallback(() => {
     sparringReference.current = false;
@@ -1257,10 +1347,34 @@ const App = () => {
   );
 
   // ── Copy PGN ─────────────────────────────────────────────────────────────
-  const handleCopyPgn = useCallback(() => {
-    navigator.clipboard
-      .writeText(gameReference.current.pgn())
-      .catch(console.error);
+  // Returns a promise resolving to whether the copy succeeded.
+  // navigator.clipboard only exists in secure contexts (https / localhost),
+  // so fall back to a hidden textarea + execCommand (e.g. when opened via LAN IP).
+  const handleCopyPgn = useCallback(async () => {
+    const text = gameReference.current.pgn();
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (error) {
+      console.error(error);
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.append(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return ok;
+    } catch (error) {
+      console.error(error);
+      return false;
+    }
   }, []);
 
   // ── Load endgame scenario ────────────────────────────────────────────────
@@ -1291,8 +1405,11 @@ const App = () => {
     if (opponent === "manual") return color === "w" ? "白方" : "黑方";
     if (color === playerColor[0]) return activeProfileName || "你";
     const level =
-      { easy: "簡單", medium: "中等", hard: "困難" }[difficulty] ??
-      difficulty.replace("elo-", "Elo ");
+      {
+        easy: "簡單",
+        medium: "中等",
+        hard: opponent === "engine" ? "全力" : "困難",
+      }[difficulty] ?? difficulty.replace("elo-", "Elo ");
     return `${opponent === "engine" ? "Stockfish" : "AI"}（${level || difficulty}）`;
   };
   const playerNames = {
@@ -1408,7 +1525,15 @@ const App = () => {
             <SparringPanel
               sparring={sparring}
               game={gameReference.current}
-              opponentLabel={fallbackName(playerColor === "white" ? "b" : "w")}
+              opponentLabel={
+                sparringOpponent === "self"
+                  ? "我自己下"
+                  : fallbackName(playerColor === "white" ? "b" : "w")
+              }
+              opponentMode={sparringOpponent}
+              onOpponentModeChange={handleSparringOpponentChange}
+              playerColor={playerColor}
+              onPlayerColorChange={handleSparringSideChange}
               isReviewing={viewIndex !== null}
               onRetry={handleSparringRetry}
               onExitReview={handleExitReview}
