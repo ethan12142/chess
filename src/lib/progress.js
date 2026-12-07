@@ -1,5 +1,14 @@
 // ── IndexedDB service for training progress tracking ──────────────────────────
 
+import {
+  recordChanged,
+  recordDeleted,
+  registerSyncStore,
+  stamp,
+} from "@/lib/cloud-sync";
+
+const SYNC_STORE = "progress";
+
 const PROGRESS_DB_NAME = "chess-progress-db";
 const PROGRESS_DB_VERSION = 1;
 const PROGRESS_STORE_NAME = "progress";
@@ -62,23 +71,29 @@ export const TYPE_QUIZ = "quiz";
 export const TYPE_OPENING = "opening";
 
 export const markSolved = async (id, type) => {
-  await progressPut({
-    id: `${type}_${id}`,
-    type,
-    itemId: id,
-    solved: true,
-    solvedAt: Date.now(),
-  });
+  await progressPut(
+    stamp({
+      id: `${type}_${id}`,
+      type,
+      itemId: id,
+      solved: true,
+      solvedAt: Date.now(),
+    }),
+  );
+  recordChanged(SYNC_STORE, `${type}_${id}`);
 };
 
 export const markUnsolved = async (id, type) => {
-  await progressPut({
-    id: `${type}_${id}`,
-    type,
-    itemId: id,
-    solved: false,
-    solvedAt: null,
-  });
+  await progressPut(
+    stamp({
+      id: `${type}_${id}`,
+      type,
+      itemId: id,
+      solved: false,
+      solvedAt: null,
+    }),
+  );
+  recordChanged(SYNC_STORE, `${type}_${id}`);
 };
 
 export const getProgress = async (id, type) => {
@@ -100,11 +115,31 @@ export const isSolved = async (id, type) => {
 };
 
 export const clearProgress = async () => {
+  const ids = (await progressGetAll()).map((p) => p.id);
   const database = await openProgressDB();
-  return new Promise((resolve, reject) => {
+  await new Promise((resolve, reject) => {
     const tx = database.transaction(PROGRESS_STORE_NAME, "readwrite");
     const request = tx.objectStore(PROGRESS_STORE_NAME).clear();
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
   });
+  for (const id of ids) recordDeleted(SYNC_STORE, id);
 };
+
+const progressDelete = (id) =>
+  openProgressDB().then(
+    (database) =>
+      new Promise((resolve, reject) => {
+        const tx = database.transaction(PROGRESS_STORE_NAME, "readwrite");
+        const request = tx.objectStore(PROGRESS_STORE_NAME).delete(id);
+        request.onsuccess = () => resolve();
+        request.onerror = () => reject(request.error);
+      }),
+  );
+
+registerSyncStore(SYNC_STORE, {
+  list: progressGetAll,
+  get: progressGet,
+  put: (record) => progressPut(record),
+  remove: progressDelete,
+});

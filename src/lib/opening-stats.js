@@ -19,7 +19,10 @@
  * clearOpeningStats()
  */
 
+import { kvChanged, registerSyncedKeys } from "@/lib/cloud-sync";
+
 const KEY = "chess-opening-stats";
+registerSyncedKeys([KEY]);
 
 /**
  *
@@ -38,6 +41,7 @@ const load = () => {
 const save = (data) => {
   try {
     localStorage.setItem(KEY, JSON.stringify(data));
+    kvChanged(KEY);
   } catch {
     /* storage full */
   }
@@ -94,6 +98,7 @@ export const getOpeningStats = () => {
 /** Remove all opening stats. */
 export const clearOpeningStats = () => {
   localStorage.removeItem(KEY);
+  kvChanged(KEY);
 };
 
 /**

@@ -1,5 +1,14 @@
 // ── IndexedDB service for auto-extracted tactic cards ────────────────────────
 
+import {
+  recordChanged,
+  recordDeleted,
+  registerSyncStore,
+  stamp,
+} from "@/lib/cloud-sync";
+
+const SYNC_STORE = "tactics";
+
 const DB_NAME = "chess-tactics-notebook-db";
 const DB_VERSION = 1;
 const STORE_NAME = "tacticCards";
@@ -67,14 +76,31 @@ const databaseClear = () =>
 // ── Public API ─────────────────────────────────────────────────────────────
 
 /** Save a tactic card (put by id — overwrites on re-extraction). */
-export const saveTacticCard = (card) => databasePut(card).then(() => card.id);
+export const saveTacticCard = (card) =>
+  databasePut(stamp(card)).then(() => {
+    recordChanged(SYNC_STORE, card.id);
+    return card.id;
+  });
 
 /** List all tactic cards, newest first. */
 export const listTacticCards = () =>
   databaseGetAll().then((all) => all.sort((a, b) => b.createdAt - a.createdAt));
 
 /** Delete a single tactic card by id. */
-export const deleteTacticCard = (id) => databaseDelete(id);
+export const deleteTacticCard = (id) =>
+  databaseDelete(id).then(() => recordDeleted(SYNC_STORE, id));
 
 /** Wipe every tactic card (used before a full re-extraction). */
-export const clearAllTacticCards = () => databaseClear();
+export const clearAllTacticCards = async () => {
+  const ids = (await databaseGetAll()).map((card) => card.id);
+  await databaseClear();
+  for (const id of ids) recordDeleted(SYNC_STORE, id);
+};
+
+registerSyncStore(SYNC_STORE, {
+  list: databaseGetAll,
+  get: async (id) =>
+    (await databaseGetAll()).find((card) => card.id === id) ?? null,
+  put: (record) => databasePut(record),
+  remove: databaseDelete,
+});

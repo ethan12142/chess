@@ -33,6 +33,11 @@ jobs:
 
             - name: Build
               run: npm run build
+              env:
+                  # Public by design (row-level security protects the data).
+                  # Set under repo Settings → Secrets and variables → Actions → Variables.
+                  VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+                  VITE_SUPABASE_ANON_KEY: ${{ vars.SUPABASE_ANON_KEY }}
 
             - name: Setup Pages
               uses: actions/configure-pages@v5

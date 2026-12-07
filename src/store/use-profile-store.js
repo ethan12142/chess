@@ -23,6 +23,12 @@ const useProfileStore = create((set, get) => ({
   activeProfile: () =>
     get().profiles.find((p) => p.id === get().activeProfileId) ?? null,
 
+  /** Re-read profiles from localStorage (after cloud sync replaced them). */
+  reloadFromStorage: () => {
+    const profiles = loadProfiles();
+    set({ profiles, activeProfileId: loadActiveProfileId(profiles) });
+  },
+
   _commit: (profiles) => {
     saveProfiles(profiles);
     set({ profiles });

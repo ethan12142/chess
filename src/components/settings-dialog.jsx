@@ -1,6 +1,7 @@
 import { Key } from "lucide-react";
 import { useState, useEffect } from "react";
 
+import CloudSyncSection from "@/components/cloud-sync-section";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -117,6 +118,8 @@ const SettingsDialog = ({
         </DialogHeader>
 
         <div className="space-y-4">
+          <CloudSyncSection />
+
           {/* Board Display — applies immediately, independent of Save below */}
           <div className="space-y-1 rounded-md border border-border p-3">
             <div className="flex items-center justify-between pb-1 mb-1 border-b border-border">

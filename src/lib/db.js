@@ -1,5 +1,12 @@
 // ── IndexedDB service for chess game persistence ─────────────────────────────
 
+import {
+  recordChanged,
+  recordDeleted,
+  registerSyncStore,
+  stamp,
+} from "@/lib/cloud-sync";
+
 const DB_NAME = "chess-games-db";
 const DB_VERSION = 1;
 const STORE_NAME = "games";
@@ -98,12 +105,17 @@ export const loadAutoSave = () => databaseGet(AUTOSAVE_ID);
  */
 export const saveGame = (gameData) => {
   const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  return databasePut({
-    ...gameData,
-    id,
-    timestamp: Date.now(),
-    isAutosave: false,
-  }).then(() => id);
+  return databasePut(
+    stamp({
+      ...gameData,
+      id,
+      timestamp: Date.now(),
+      isAutosave: false,
+    }),
+  ).then(() => {
+    recordChanged(SYNC_STORE, id);
+    return id;
+  });
 };
 
 /** List all manually saved games, newest first. */
@@ -115,4 +127,14 @@ export const listGames = () =>
   );
 
 /** Delete a saved game by id. */
-export const deleteGame = (id) => databaseDelete(id);
+export const deleteGame = (id) =>
+  databaseDelete(id).then(() => recordDeleted(SYNC_STORE, id));
+
+// Manually saved games sync to the cloud; the rolling autosave stays local.
+const SYNC_STORE = "savedGames";
+registerSyncStore(SYNC_STORE, {
+  list: listGames,
+  get: (id) => databaseGet(id),
+  put: (record) => databasePut(record),
+  remove: (id) => databaseDelete(id),
+});

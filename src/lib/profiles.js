@@ -3,7 +3,10 @@
 // games and tactic cards, and lists every online account that belongs to
 // that player (Chess.com, Lichess, alts). There is no server — profiles live
 // in localStorage and the optional PIN only keeps kids out of each other's
-// profile; it is not real security.
+// profile; it is not real security. When cloud sync is on, the profile list
+// syncs too (see cloud-sync.js) so synced games keep their owner.
+
+import { kvChanged, registerSyncedKeys } from "@/lib/cloud-sync";
 
 export const PROFILES_KEY = "chess-profiles";
 export const ACTIVE_PROFILE_KEY = "chess-active-profile";
@@ -93,7 +96,14 @@ export const loadProfiles = () => {
   return initial;
 };
 
-export const saveProfiles = (profiles) => writeJson(PROFILES_KEY, profiles);
+// Seeded defaults in loadProfiles skip kvChanged on purpose: on a fresh
+// device the cloud's real profile list must win over the placeholder.
+export const saveProfiles = (profiles) => {
+  writeJson(PROFILES_KEY, profiles);
+  kvChanged(PROFILES_KEY);
+};
+
+registerSyncedKeys([PROFILES_KEY]);
 
 export const loadActiveProfileId = (profiles) => {
   try {

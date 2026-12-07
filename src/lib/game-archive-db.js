@@ -1,5 +1,14 @@
 // ── IndexedDB service for imported/analyzed game archive ──────────────────────
 
+import {
+  recordChanged,
+  recordDeleted,
+  registerSyncStore,
+  stamp,
+} from "@/lib/cloud-sync";
+
+const SYNC_STORE = "archive";
+
 const DB_NAME = "chess-game-archive-db";
 const DB_VERSION = 2;
 const STORE_NAME = "archivedGames";
@@ -89,11 +98,16 @@ const databaseGetAllByIndex = (indexName, value) =>
 export const saveArchivedGame = (record) => {
   const id =
     record.id ?? `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  return databasePut({
-    ...record,
-    id,
-    createdAt: record.createdAt ?? Date.now(),
-  }).then(() => id);
+  return databasePut(
+    stamp({
+      ...record,
+      id,
+      createdAt: record.createdAt ?? Date.now(),
+    }),
+  ).then(() => {
+    recordChanged(SYNC_STORE, id);
+    return id;
+  });
 };
 
 /** List all archived games, newest first. */
@@ -104,7 +118,8 @@ export const listArchivedGames = () =>
 export const getArchivedGame = (id) => databaseGet(id);
 
 /** Delete an archived game by id. */
-export const deleteArchivedGame = (id) => databaseDelete(id);
+export const deleteArchivedGame = (id) =>
+  databaseDelete(id).then(() => recordDeleted(SYNC_STORE, id));
 
 /** Find archived games with the same move-sequence hash (duplicate detection). */
 export const findArchivedGamesByHash = (pgnHash) =>
@@ -129,3 +144,10 @@ export const hashMoveSequence = (sanMoves) => {
   }
   return (hash >>> 0).toString(16);
 };
+
+registerSyncStore(SYNC_STORE, {
+  list: databaseGetAll,
+  get: databaseGet,
+  put: (record) => databasePut(record),
+  remove: databaseDelete,
+});
