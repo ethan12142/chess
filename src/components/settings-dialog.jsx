@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { ENV_GOOGLE_API_KEY, ENV_OPENAI_API_KEY } from "@/hooks/use-ai-chat";
 import {
   ANALYSIS_DEPTH_KEY,
   ANALYSIS_DEPTHS,
@@ -22,7 +23,7 @@ import {
   COACH_LANGUAGES,
   getCoachLanguage,
 } from "@/lib/coach-language";
-import { GEMINI_MODELS } from "@/lib/google-ai";
+import { DEFAULT_GEMINI_MODEL, GEMINI_MODELS } from "@/lib/google-ai";
 
 // ── Board Display toggle row (applies immediately, no Save button) ─────────
 const DisplayToggleRow = ({ label, description, checked, onCheckedChange }) => (
@@ -63,7 +64,7 @@ const SettingsDialog = ({
 }) => {
   const [provider, setProvider] = useState("google");
   const [googleApiKey, setGoogleApiKey] = useState("");
-  const [googleModel, setGoogleModel] = useState("gemini-2.5-flash");
+  const [googleModel, setGoogleModel] = useState(DEFAULT_GEMINI_MODEL);
   const [openaiApiKey, setOpenaiApiKey] = useState("");
   const [openaiModel, setOpenaiModel] = useState("gpt-4o-mini");
   const [elo, setElo] = useState("1000");
@@ -75,7 +76,7 @@ const SettingsDialog = ({
     setProvider(localStorage.getItem("chess-ai-provider") || "google");
     setGoogleApiKey(localStorage.getItem("chess-google-api-key") || "");
     setGoogleModel(
-      localStorage.getItem("chess-google-model") || "gemini-2.5-flash",
+      localStorage.getItem("chess-google-model") || DEFAULT_GEMINI_MODEL,
     );
     setOpenaiApiKey(localStorage.getItem("chess-coach-api-key") || "");
     setOpenaiModel(localStorage.getItem("chess-coach-model") || "gpt-4o-mini");
@@ -279,7 +280,9 @@ const SettingsDialog = ({
                 <label className="text-sm font-medium">Google API Key</label>
                 <Input
                   type="password"
-                  placeholder="AIza..."
+                  placeholder={
+                    ENV_GOOGLE_API_KEY ? "使用 .env.local 的 key" : "AIza..."
+                  }
                   value={googleApiKey}
                   onChange={(e) => setGoogleApiKey(e.target.value)}
                 />
@@ -316,7 +319,9 @@ const SettingsDialog = ({
                 <label className="text-sm font-medium">OpenAI API Key</label>
                 <Input
                   type="password"
-                  placeholder="sk-..."
+                  placeholder={
+                    ENV_OPENAI_API_KEY ? "使用 .env.local 的 key" : "sk-..."
+                  }
                   value={openaiApiKey}
                   onChange={(e) => setOpenaiApiKey(e.target.value)}
                 />

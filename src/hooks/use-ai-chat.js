@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { sendChatMessage, evaluateMove, summarizeConversation } from "@/lib/ai";
 import {
+  DEFAULT_GEMINI_MODEL,
   sendGoogleChatMessage,
   summarizeGoogleConversation,
 } from "@/lib/google-ai";
@@ -169,14 +170,21 @@ const buildPositionAwarePrompt = (
 export const getProvider = () =>
   localStorage.getItem("chess-ai-provider") || "google";
 
+// Keys from .env.local (dev only — never set these in the GitHub Pages build,
+// VITE_* values are inlined into the public bundle). A key typed into
+// Settings wins; the env value is the fallback so a fresh browser or a new
+// computer works without re-entering it.
+export const ENV_OPENAI_API_KEY = import.meta.env.VITE_OPENAI_API_KEY || "";
+export const ENV_GOOGLE_API_KEY = import.meta.env.VITE_GOOGLE_API_KEY || "";
+
 export const getApiKey = () =>
-  localStorage.getItem("chess-coach-api-key") || "";
+  localStorage.getItem("chess-coach-api-key") || ENV_OPENAI_API_KEY;
 
 export const getGoogleApiKey = () =>
-  localStorage.getItem("chess-google-api-key") || "";
+  localStorage.getItem("chess-google-api-key") || ENV_GOOGLE_API_KEY;
 
 export const getGoogleModel = () =>
-  localStorage.getItem("chess-google-model") || "gemini-2.5-flash";
+  localStorage.getItem("chess-google-model") || DEFAULT_GEMINI_MODEL;
 
 export const getModel = () =>
   localStorage.getItem("chess-coach-model") || "gpt-4o-mini";

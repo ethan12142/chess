@@ -98,6 +98,44 @@ const asString = (value, fallback = "") =>
 
 const createGoogleClient = (apiKey) => new GoogleGenAI({ apiKey });
 
+export const DEFAULT_GEMINI_MODEL = "gemini-3-flash-preview";
+
+// Tried in order when the requested model can't serve the call: 503
+// "high demand" overload, 429 per-model quota, or 404 retired / not offered
+// to this key (e.g. gemini-2.5-* is closed to new keys).
+const FALLBACK_MODELS = [
+  DEFAULT_GEMINI_MODEL,
+  "gemini-3.5-flash",
+  "gemini-flash-latest",
+];
+const RETRYABLE_STATUS = new Set([404, 429, 500, 503]);
+
+/**
+ * generateContent with model fallback. Returns the response and the model
+ * that produced it, so multi-turn callers can stick with a working model.
+ */
+const generateWithFallback = async (ai, parameters) => {
+  const models = [
+    parameters.model,
+    ...FALLBACK_MODELS.filter((m) => m !== parameters.model),
+  ];
+  let lastError;
+  for (const model of models) {
+    try {
+      const response = await ai.models.generateContent({
+        ...parameters,
+        model,
+      });
+      return { response, model };
+    } catch (error) {
+      lastError = error;
+      if (!RETRYABLE_STATUS.has(error?.status)) throw error;
+      console.warn(`Gemini ${model} failed (${error.status}), trying next`);
+    }
+  }
+  throw lastError;
+};
+
 const formatSummarySourceMessages = (messages) =>
   messages
     .filter((message) => typeof message?.content === "string")
@@ -114,7 +152,7 @@ const formatSummarySourceMessages = (messages) =>
 export const generateGoogleText = async ({
   prompt,
   apiKey,
-  model = "gemini-2.5-flash",
+  model = DEFAULT_GEMINI_MODEL,
   // Generous: on Gemini 2.5+ thinking tokens count against this limit.
   maxOutputTokens = 4096,
 }) => {
@@ -122,7 +160,7 @@ export const generateGoogleText = async ({
     throw new Error("Please set your Google API key in Settings.");
   }
   const ai = createGoogleClient(apiKey);
-  const response = await ai.models.generateContent({
+  const { response } = await generateWithFallback(ai, {
     model,
     config: { maxOutputTokens, temperature: 0.4 },
     contents: [{ role: "user", parts: [{ text: prompt }] }],
@@ -134,7 +172,7 @@ export const summarizeGoogleConversation = async ({
   messages,
   existingSummary = "",
   apiKey,
-  model = "gemini-2.5-flash",
+  model = DEFAULT_GEMINI_MODEL,
 }) => {
   if (!apiKey) {
     throw new Error("Please set your Google API key in Settings.");
@@ -143,7 +181,7 @@ export const summarizeGoogleConversation = async ({
   const ai = createGoogleClient(apiKey);
   const sourceMessages = formatSummarySourceMessages(messages);
 
-  const response = await ai.models.generateContent({
+  const { response } = await generateWithFallback(ai, {
     model,
     config: {
       maxOutputTokens: 220,
@@ -195,7 +233,7 @@ export const sendGoogleChatMessage = async ({
   fen,
   elo = 1000,
   apiKey,
-  model = "gemini-2.5-flash",
+  model = DEFAULT_GEMINI_MODEL,
   onAction,
 }) => {
   if (!apiKey) throw new Error("Please set your Google API key in Settings.");
@@ -222,7 +260,8 @@ Student ELO: ~${elo}`;
   let toolTurns = 0;
 
   // ── Agentic loop: run until no more function calls ────────────────────────
-  let response = await ai.models.generateContent({
+  // Once a fallback model answers, keep it for the rest of the tool loop.
+  let { response, model: activeModel } = await generateWithFallback(ai, {
     model,
     systemInstruction,
     contents,
@@ -298,12 +337,12 @@ Student ELO: ~${elo}`;
       },
     ];
 
-    response = await ai.models.generateContent({
-      model,
+    ({ response, model: activeModel } = await generateWithFallback(ai, {
+      model: activeModel,
       systemInstruction,
       contents,
       config,
-    });
+    }));
 
     toolTurns += 1;
   }
@@ -329,8 +368,7 @@ export const GEMINI_MODELS = [
   {
     id: "gemini-2.5-flash",
     label: "Gemini 2.5 Flash",
-    description:
-      "Best price/performance — fast with strong reasoning (recommended)",
+    description: "Fast with strong reasoning (closed to newer API keys)",
   },
   {
     id: "gemini-2.5-flash-lite",
@@ -357,7 +395,6 @@ export const GEMINI_MODELS = [
   {
     id: "gemini-3-flash-preview",
     label: "Gemini 3 Flash Preview",
-    description:
-      "Preview of the Gemini 3 Flash model offering balance of speed and power",
+    description: "Balance of speed and power (recommended)",
   },
 ];
