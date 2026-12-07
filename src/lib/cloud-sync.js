@@ -55,6 +55,9 @@ export const registerSyncStore = (name, adapter) => {
   adapters.set(name, adapter);
 };
 
+/** The adapter registered for a store (for tests and diagnostics). */
+export const getSyncAdapter = (name) => adapters.get(name);
+
 /** Stamp a record with its modification time before writing it locally. */
 export const stamp = (record) => ({ ...record, _mtime: Date.now() });
 
@@ -209,41 +212,60 @@ const readKvMtimes = () => {
   }
 };
 
+const kvKeys = new Set();
+const kvImporters = new Map();
+
+const readKv = (key) => {
+  const raw = localStorage.getItem(key);
+  if (raw == null) return null;
+  try {
+    return { id: key, value: JSON.parse(raw), _mtime: readKvMtimes()[key] };
+  } catch {
+    return null;
+  }
+};
+
+const setKvMtime = (key, mtime) => {
+  const mtimes = readKvMtimes();
+  if (mtime == null) delete mtimes[key];
+  else mtimes[key] = mtime;
+  localStorage.setItem(KV_MTIME_KEY, JSON.stringify(mtimes));
+};
+
+adapters.set(KV_STORE, {
+  list: async () => [...kvKeys].map(readKv).filter(Boolean),
+  get: async (key) => (kvKeys.has(key) ? readKv(key) : null),
+  put: async ({ id, value, _mtime }) => {
+    // A cloud row for a key that is no longer synced as a blob: hand it to
+    // its importer (or ignore it) — never write it back over local data.
+    if (!kvKeys.has(id)) {
+      kvImporters.get(id)?.(value);
+      return;
+    }
+    localStorage.setItem(id, JSON.stringify(value));
+    setKvMtime(id, _mtime);
+  },
+  remove: async (key) => {
+    if (!kvKeys.has(key)) return;
+    localStorage.removeItem(key);
+    setKvMtime(key, null);
+  },
+});
+
 /**
  * Sync these localStorage keys. A key written without kvChanged (e.g. seeded
  * defaults on a fresh device) has mtime 0, so the cloud copy wins.
  */
 export const registerSyncedKeys = (keys) => {
-  const read = (key) => {
-    const raw = localStorage.getItem(key);
-    if (raw == null) return null;
-    try {
-      return { id: key, value: JSON.parse(raw), _mtime: readKvMtimes()[key] };
-    } catch {
-      return null;
-    }
-  };
-  const setMtime = (key, mtime) => {
-    const mtimes = readKvMtimes();
-    if (mtime == null) delete mtimes[key];
-    else mtimes[key] = mtime;
-    localStorage.setItem(KV_MTIME_KEY, JSON.stringify(mtimes));
-  };
-  const previous = adapters.get(KV_STORE);
-  const allKeys = [...(previous?.keys ?? []), ...keys];
-  adapters.set(KV_STORE, {
-    keys: allKeys,
-    list: async () => allKeys.map(read).filter(Boolean),
-    get: async (key) => read(key),
-    put: async ({ id, value, _mtime }) => {
-      localStorage.setItem(id, JSON.stringify(value));
-      setMtime(id, _mtime);
-    },
-    remove: async (key) => {
-      localStorage.removeItem(key);
-      setMtime(key, null);
-    },
-  });
+  for (const key of keys) kvKeys.add(key);
+};
+
+/**
+ * For a key that used to sync as a kv blob but no longer does: `importer`
+ * receives the old cloud value on every sync so it can merge it in.
+ */
+export const registerKvImporter = (key, importer) => {
+  kvImporters.set(key, importer);
 };
 
 /** Call after the app itself wrote (or removed) a synced localStorage key. */

@@ -3,10 +3,17 @@
 // games and tactic cards, and lists every online account that belongs to
 // that player (Chess.com, Lichess, alts). There is no server — profiles live
 // in localStorage and the optional PIN only keeps kids out of each other's
-// profile; it is not real security. When cloud sync is on, the profile list
-// syncs too (see cloud-sync.js) so synced games keep their owner.
+// profile; it is not real security. When cloud sync is on, each profile
+// syncs as its own record (store "profiles", see cloud-sync.js) so synced
+// games keep their owner and two devices merge profile-by-profile instead of
+// one device's list overwriting the other's.
 
-import { kvChanged, registerSyncedKeys } from "@/lib/cloud-sync";
+import {
+  recordChanged,
+  recordDeleted,
+  registerKvImporter,
+  registerSyncStore,
+} from "@/lib/cloud-sync";
 
 export const PROFILES_KEY = "chess-profiles";
 export const ACTIVE_PROFILE_KEY = "chess-active-profile";
@@ -91,19 +98,79 @@ export const loadProfiles = () => {
       /* storage unavailable */
     }
   }
-  const initial = [createProfile({ name: "我", accounts, legacy: true })];
+  // `_seed`: an untouched placeholder. It never uploads, and it steps aside
+  // as soon as real profiles arrive from the cloud (see the sync adapter).
+  const initial = [
+    { ...createProfile({ name: "我", accounts, legacy: true }), _seed: true },
+  ];
   writeJson(PROFILES_KEY, initial);
   return initial;
 };
 
-// Seeded defaults in loadProfiles skip kvChanged on purpose: on a fresh
-// device the cloud's real profile list must win over the placeholder.
+const withoutMeta = ({ _mtime, _seed, ...rest }) => JSON.stringify(rest);
+const isPlaceholder = (profile) => profile._seed && !profile._mtime;
+
+/** Save the profile list; stamps and queues for sync only what changed. */
 export const saveProfiles = (profiles) => {
-  writeJson(PROFILES_KEY, profiles);
-  kvChanged(PROFILES_KEY);
+  const before = new Map(readJson(PROFILES_KEY, []).map((p) => [p.id, p]));
+  const now = Date.now();
+  const changed = [];
+  const next = profiles.map((profile) => {
+    const old = before.get(profile.id);
+    if (old && withoutMeta(old) === withoutMeta(profile)) return old;
+    changed.push(profile.id);
+    return { ...profile, _mtime: now, _seed: undefined };
+  });
+  writeJson(PROFILES_KEY, next);
+  for (const id of changed) recordChanged(SYNC_STORE, id);
+  const kept = new Set(next.map((p) => p.id));
+  for (const [id, old] of before) {
+    if (!kept.has(id) && !isPlaceholder(old)) recordDeleted(SYNC_STORE, id);
+  }
+  return next;
 };
 
-registerSyncedKeys([PROFILES_KEY]);
+// Raw writes used by sync (no stamping, no re-queueing). Adding a real
+// profile drops an untouched placeholder, so a fresh device ends up with
+// exactly the cloud's profiles.
+const putProfileRaw = (record) => {
+  const list = readJson(PROFILES_KEY, []).filter(
+    (p) => p.id !== record.id && !isPlaceholder(p),
+  );
+  writeJson(PROFILES_KEY, [...list, record]);
+};
+
+const SYNC_STORE = "profiles";
+registerSyncStore(SYNC_STORE, {
+  list: async () => readJson(PROFILES_KEY, []).filter((p) => !isPlaceholder(p)),
+  get: async (id) =>
+    readJson(PROFILES_KEY, []).find((p) => p.id === id && !isPlaceholder(p)) ??
+    null,
+  put: async (record) => putProfileRaw(record),
+  remove: async (id) => {
+    const list = readJson(PROFILES_KEY, []).filter((p) => p.id !== id);
+    // Never leave zero profiles; loadProfiles would seed a fresh placeholder.
+    writeJson(PROFILES_KEY, list);
+  },
+});
+
+// Before per-profile sync, the whole list was one "kv" blob. Fold any
+// profile from that old blob that this device doesn't have yet back in, and
+// queue it so it uploads as its own record.
+registerKvImporter(PROFILES_KEY, (value) => {
+  if (!Array.isArray(value)) return;
+  const have = new Set(
+    readJson(PROFILES_KEY, [])
+      .filter((p) => !isPlaceholder(p))
+      .map((p) => p.id),
+  );
+  for (const profile of value) {
+    if (profile?.id && !have.has(profile.id)) {
+      putProfileRaw({ ...profile, _seed: undefined, _mtime: undefined });
+      recordChanged(SYNC_STORE, profile.id);
+    }
+  }
+});
 
 export const loadActiveProfileId = (profiles) => {
   try {

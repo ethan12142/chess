@@ -30,8 +30,7 @@ const useProfileStore = create((set, get) => ({
   },
 
   _commit: (profiles) => {
-    saveProfiles(profiles);
-    set({ profiles });
+    set({ profiles: saveProfiles(profiles) });
   },
 
   /** Switch profiles (PIN checking is the caller's job — see verifyPin). */

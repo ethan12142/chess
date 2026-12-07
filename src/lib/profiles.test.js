@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { getSyncAdapter } from "@/lib/cloud-sync";
 import {
   accountNames,
   createProfile,
@@ -8,6 +9,7 @@ import {
   loadProfiles,
   ownsRecord,
   PROFILES_KEY,
+  saveProfiles,
   withAccount,
 } from "@/lib/profiles";
 
@@ -109,5 +111,45 @@ describe("hashPin without Web Crypto (LAN over plain http)", () => {
     expect(hash).toBe(await hashPin("1234"));
     expect(hash).not.toBe(await hashPin("1235"));
     expect(hash).not.toContain("1234");
+  });
+});
+
+describe("profile sync", () => {
+  const stored = () => JSON.parse(storage.get(PROFILES_KEY));
+
+  it("a fresh device's placeholder never uploads and steps aside for cloud profiles", async () => {
+    const [placeholder] = loadProfiles();
+    const adapter = getSyncAdapter("profiles");
+    expect(await adapter.list()).toEqual([]);
+
+    const cc = { ...createProfile({ name: "CC" }), _mtime: 5 };
+    await adapter.put(cc);
+    expect(stored().map((p) => p.name)).toEqual(["CC"]);
+    expect(stored().some((p) => p.id === placeholder.id)).toBe(false);
+  });
+
+  it("imports profiles from the old whole-list kv blob without dropping local ones", async () => {
+    const mine = createProfile({ name: "我" });
+    storage.set(PROFILES_KEY, JSON.stringify([mine]));
+    const cc = createProfile({ name: "CC" });
+
+    await getSyncAdapter("kv").put({ id: PROFILES_KEY, value: [mine, cc] });
+
+    expect(
+      stored()
+        .map((p) => p.name)
+        .sort(),
+    ).toEqual(["CC", "我"]);
+  });
+
+  it("saveProfiles stamps only changed profiles", () => {
+    const a = createProfile({ name: "A" });
+    const b = createProfile({ name: "B" });
+    storage.set(PROFILES_KEY, JSON.stringify([a, b]));
+
+    const next = saveProfiles([a, { ...b, name: "B2" }]);
+
+    expect(next[0]._mtime).toBeUndefined();
+    expect(next[1]._mtime).toEqual(expect.any(Number));
   });
 });
