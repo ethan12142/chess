@@ -13,6 +13,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { ENV_GOOGLE_API_KEY, ENV_OPENAI_API_KEY } from "@/hooks/use-ai-chat";
+import { aiSettingsChanged } from "@/lib/ai-settings-sync";
 import {
   ANALYSIS_DEPTH_KEY,
   ANALYSIS_DEPTHS,
@@ -98,6 +99,7 @@ const SettingsDialog = ({
     localStorage.setItem("chess-coach-elo", String(parsedElo));
     localStorage.setItem(COACH_LANGUAGE_KEY, coachLanguage);
     localStorage.setItem(ANALYSIS_DEPTH_KEY, String(analysisDepth));
+    aiSettingsChanged();
     onOpenChange(false);
   };
 
