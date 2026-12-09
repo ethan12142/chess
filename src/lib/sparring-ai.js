@@ -148,3 +148,69 @@ export const guideCriticalMoment = async ({
   if (!trimmed) throw new Error("AI 沒有回覆，請再試一次。");
   return trimmed;
 };
+
+/**
+ * Guiding questions *after* a mistake, before the student has asked for the
+ * answer: the model sees the best move and the punishing reply so it points
+ * the right way, but must not reveal the move — the student goes back and
+ * finds it (or presses "看答案").
+ * @param {object} moment the sparring hook's result for one move
+ * @param {number} [elo]
+ */
+export const buildMistakeGuidePrompt = (moment, elo = 1500) => {
+  const side = moment.side === "w" ? "白方" : "黑方";
+  const thoughts = (moment.thoughts || "").trim();
+  return [
+    `你是一位一對一陪練的西洋棋教練，學生大約 ${elo} 分，執${side}。`,
+    languageInstruction(),
+    "",
+    `學生剛下了 ${moment.san}，這步是${VERDICT_LABELS[moment.verdict] ?? "不好的一步"}。學生還沒看答案。你的任務是找出學生的思考方向哪裡偏了，引導他自己找到更好的棋。`,
+    "",
+    "要求：",
+    "- 絕對不可以說出最佳著、要動哪一顆棋子、或要走到哪一格，也不可以說出對手的應對著法。",
+    thoughts
+      ? "- 先回應學生寫下的想法：哪個判斷方向偏了（例如只看自己的計畫、沒看對手的威脅、太急著吃子），不要直接糾正成答案。"
+      : "- 學生沒寫想法，先點出這類錯誤常見的思考盲點（例如只看自己的計畫、沒看對手的威脅）。",
+    "- 接著用 1–2 個具體的引導問題，帶學生回到下這步之前的局面重新看（例如：對手哪顆子在攻擊你？你這步之後哪裡空了？）。",
+    "- 不要條列、不要標題，像坐在旁邊說話，總共不超過 5 句。",
+    "- 只能依據下面的事實，不可以自己加入任何著法或評估，也不要寫 +0.63 這類評估分數。",
+    "",
+    "事實（只給你參考，不能透露給學生）：",
+    `- 下這步之前的局面 FEN：${moment.fen}`,
+    `- 勝率 ${pct(moment.winBefore)} → ${pct(moment.winAfter)}`,
+    moment.bestSan ? `- 引擎最佳變化：${moment.bestLineSan.join(" ")}` : null,
+    moment.refutationSan.length
+      ? `- 學生這步之後，對手最好的應對：${moment.refutationSan.join(" ")}`
+      : null,
+    "",
+    thoughts ? `學生下這步前寫下的想法：「${thoughts}」` : "學生沒有寫下想法。",
+  ]
+    .filter((line) => line !== null)
+    .join("\n");
+};
+
+/**
+ * @param {{ moment: object, elo?: number, provider: 'google'|'openai', apiKey: string, model?: string }} options
+ * @returns {Promise<string>}
+ */
+export const guideMistake = async ({
+  moment,
+  elo,
+  provider,
+  apiKey,
+  model,
+}) => {
+  const prompt = buildMistakeGuidePrompt(moment, elo);
+  const text =
+    provider === "google"
+      ? await generateGoogleText({ prompt, apiKey, model })
+      : await sendChatMessage({
+          messages: [{ role: "user", content: prompt }],
+          fen: moment.fen,
+          apiKey,
+          model,
+        });
+  const trimmed = (text || "").trim();
+  if (!trimmed) throw new Error("AI 沒有回覆，請再試一次。");
+  return trimmed;
+};

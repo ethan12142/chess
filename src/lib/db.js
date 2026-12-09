@@ -118,6 +118,18 @@ export const saveGame = (gameData) => {
   });
 };
 
+/**
+ * Save (or update, by its own id) a record kept with the saved games — used
+ * for coached games, which auto-save under one id as they're played.
+ */
+export const upsertGame = (record) =>
+  databasePut(
+    stamp({ ...record, timestamp: Date.now(), isAutosave: false }),
+  ).then(() => {
+    recordChanged(SYNC_STORE, record.id);
+    return record.id;
+  });
+
 /** List all manually saved games, newest first. */
 export const listGames = () =>
   databaseGetAll().then((all) =>

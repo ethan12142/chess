@@ -103,7 +103,16 @@ const useSparring = () => {
    * or "takeback" (the caller undoes the move and the student retries).
    */
   const reviewMove = useCallback(
-    async ({ preFen, postFen, uci, san, moveNumber, side, isGameOver }) => {
+    async ({
+      preFen,
+      postFen,
+      uci,
+      san,
+      moveNumber,
+      side,
+      isGameOver,
+      line = null,
+    }) => {
       setPhase("checking");
       const turn = turnReference.current;
       let lines = turn.fen === preFen ? turn.lines : null;
@@ -130,6 +139,9 @@ const useSparring = () => {
         side,
         san,
         uci,
+        // SAN moves from the game's start to preFen, so a move later undone
+        // can still be placed as a variation in the saved PGN.
+        line,
         ...scored,
         critical: assessment.critical ? assessment.kind : null,
         bestSan: pvToSan(preFen, lines[0]?.pv?.slice(0, 1))[0] ?? null,

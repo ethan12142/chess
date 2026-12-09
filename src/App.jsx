@@ -28,8 +28,9 @@ import useDarkMode from "@/hooks/use-dark-mode";
 import useEngineCoach from "@/hooks/use-engine-coach";
 import useSparring from "@/hooks/use-sparring";
 import { migrateMoveHistory } from "@/lib/chess-helpers";
+import { buildCoachedRecord, gameUpToFen } from "@/lib/coached-game";
 import { startPlyBefore } from "@/lib/critical-moment";
-import { autoSave, loadAutoSave } from "@/lib/db";
+import { autoSave, loadAutoSave, upsertGame } from "@/lib/db";
 import { getBestMove } from "@/lib/engine";
 import { getArchivedGame } from "@/lib/game-archive-db";
 import { recordOpeningResult, detectOpening } from "@/lib/opening-stats";
@@ -526,6 +527,8 @@ const App = () => {
     (saved) => {
       clearTimeout(aiTimeoutReference.current);
       destroyStockfishEngine();
+      // A different game: start a new coached record instead of overwriting.
+      if (sparringReference.current) sparring.reset();
       try {
         const game = new Chess();
         if (saved.pgn) game.loadPgn(saved.pgn);
@@ -566,7 +569,7 @@ const App = () => {
         console.error("Failed to load saved game:", error);
       }
     },
-    [applyEvalScore, isAnalyzingRef],
+    [applyEvalScore, isAnalyzingRef, sparring],
   );
 
   // ── Get snapshot for saving ──────────────────────────────────────────────
@@ -968,6 +971,7 @@ const App = () => {
             moveNumber: Number(preFen.split(" ")[5]),
             side: move.color,
             isGameOver: isOver,
+            line: game.history().slice(0, -1),
           })
           .then((decision) => {
             if (decision === "takeback") handleUndoReference.current();
@@ -989,6 +993,7 @@ const App = () => {
             moveNumber: Number(preFen.split(" ")[5]),
             side: move.color,
             isGameOver: isOver,
+            line: game.history().slice(0, -1),
           })
           .then((decision) => {
             if (decision === "takeback") handleUndoReference.current();
@@ -1178,6 +1183,8 @@ const App = () => {
           setLastMoveSquares(null);
         }
         setPositionSetupOpen(false);
+        // A different game: start a new coached record instead of overwriting.
+        if (sparringReference.current) sparring.reset();
         if (g.isGameOver() && newHistory.length > 0) {
           setTimeout(() => triggerPostGameAnalysis(newHistory), 1200);
         }
@@ -1187,7 +1194,13 @@ const App = () => {
 
       return true;
     },
-    [triggerPostGameAnalysis, isAnalyzingRef, setOpponent, updateEvalBar],
+    [
+      triggerPostGameAnalysis,
+      isAnalyzingRef,
+      setOpponent,
+      updateEvalBar,
+      sparring,
+    ],
   );
 
   // ── Coached play: start / stop / start from a real game ─────────────────
@@ -1220,6 +1233,13 @@ const App = () => {
       sparring.startTurn(g.fen(), g.history().at(-1) ?? null);
     },
     [handleLoadPosition, prepareSparringOpponent, sparring],
+  );
+
+  // Practice a moment from a saved coached game: replay that game to the
+  // position and play on from there with the coach.
+  const handlePracticeCoachedMoment = useCallback(
+    (record, momentFen) => sparFromGame(gameUpToFen(record.pgn, momentFen)),
+    [sparFromGame],
   );
 
   const handleStartSparring = useCallback(() => {
@@ -1416,6 +1436,49 @@ const App = () => {
     w: { name: header("White") || fallbackName("w"), elo: header("WhiteElo") },
     b: { name: header("Black") || fallbackName("b"), elo: header("BlackElo") },
   };
+
+  // ── Coached play: auto-save every game with the coach's log ─────────────
+  // One record per coached game (a new one after each reset / New Game),
+  // updated after every coached move, so mistakes, hints and take-backs are
+  // kept for review in Saved Games. Not cancelled on unmount or exit, so the
+  // last move still gets saved.
+  const coachedSessionReference = useRef(null);
+  const coachedSaveTimerReference = useRef(null);
+  const sparringLog = sparring.log;
+  useEffect(() => {
+    if (!sparringOn || sparringLog.length === 0) {
+      coachedSessionReference.current = null;
+      return;
+    }
+    coachedSessionReference.current ??= {
+      id: `coached-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      startedAt: Date.now(),
+    };
+    const session = coachedSessionReference.current;
+    const record = buildCoachedRecord({
+      ...session,
+      game: gameReference.current,
+      moveHistory,
+      log: sparringLog,
+      opponentMode: sparringOpponent,
+      opponentLabel:
+        sparringOpponent === "self"
+          ? "我自己下"
+          : fallbackName(playerColor === "white" ? "b" : "w"),
+      playerColor,
+      difficulty,
+      boardOrientation,
+      white: playerNames.w.name,
+      black: playerNames.b.name,
+      profileId: useProfileStore.getState().activeProfileId ?? null,
+    });
+    clearTimeout(coachedSaveTimerReference.current);
+    coachedSaveTimerReference.current = setTimeout(() => {
+      upsertGame(record).catch((error) =>
+        console.error("Coached game auto-save failed:", error),
+      );
+    }, 800);
+  }, [sparringOn, sparringLog, moveHistory]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Render ───────────────────────────────────────────────────────────────
   return (
@@ -1630,6 +1693,7 @@ const App = () => {
         open={savedGamesOpen}
         onClose={() => setSavedGamesOpen(false)}
         onLoadGame={handleLoadGame}
+        onPracticeMoment={handlePracticeCoachedMoment}
         currentGameSnapshot={getCurrentSnapshot()}
       />
 

@@ -61,6 +61,7 @@ const SOURCE_LABELS = {
   "chess.com": "Chess.com",
   lichess: "Lichess",
   manual: "手動",
+  coached: "陪練",
 };
 
 const accuracyTone = (value) =>

@@ -1,10 +1,13 @@
 import { X, Save, FolderOpen, Trash2, Clock, ChevronRight } from "lucide-react";
 import { useState, useEffect, useCallback } from "react";
 
+import CoachedGameRow from "@/components/coached-game-row";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { loadAutoSave } from "@/lib/db";
+import useGameArchiveStore from "@/store/use-game-archive-store";
 import useGameStore from "@/store/use-game-store";
+import useProfileStore from "@/store/use-profile-store";
 
 /**
  *
@@ -81,10 +84,19 @@ export default function SavedGamesDialog({
   open,
   onClose,
   onLoadGame,
+  onPracticeMoment,
   currentGameSnapshot, // { pgn, fen, moveHistory, opponent, difficulty, boardOrientation }
 }) {
   const { savedGames, fetchSavedGames, saveCurrentGame, deleteSavedGame } =
     useGameStore();
+  const activeProfileId = useProfileStore((s) => s.activeProfileId);
+  // Coached games are auto-saved per student; show only the active one's.
+  const coachedGames = savedGames.filter(
+    (g) =>
+      g.kind === "coached" &&
+      (!g.profileId || !activeProfileId || g.profileId === activeProfileId),
+  );
+  const manualGames = savedGames.filter((g) => g.kind !== "coached");
 
   const [saveName, setSaveName] = useState("");
   const [isSaving, setIsSaving] = useState(false);
@@ -95,6 +107,11 @@ export default function SavedGamesDialog({
   useEffect(() => {
     if (!open) return;
     fetchSavedGames();
+    // Coached games show whether they're already in the Game Archive.
+    useGameArchiveStore
+      .getState()
+      .fetchArchivedGames()
+      .catch(() => {});
     loadAutoSave()
       .then(setAutoSaveEntry)
       .catch(() => {});
@@ -133,6 +150,14 @@ export default function SavedGamesDialog({
     [deleteSavedGame],
   );
 
+  const handlePracticeMoment = useCallback(
+    (game, fen) => {
+      onPracticeMoment?.(game, fen);
+      onClose();
+    },
+    [onPracticeMoment, onClose],
+  );
+
   if (!open) return null;
 
   const moveCount = currentGameSnapshot?.moveHistory?.length ?? 0;
@@ -142,7 +167,7 @@ export default function SavedGamesDialog({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
       onClick={(e) => e.target === e.currentTarget && onClose()}
     >
-      <div className="w-full max-w-md bg-card border border-border rounded-xl shadow-2xl flex flex-col max-h-[80vh]">
+      <div className="w-full max-w-xl bg-card border border-border rounded-xl shadow-2xl flex flex-col max-h-[80vh]">
         {/* Header */}
         <div className="flex items-center justify-between px-4 py-3 border-b border-border shrink-0">
           <div className="flex items-center gap-2">
@@ -209,18 +234,44 @@ export default function SavedGamesDialog({
             </section>
           )}
 
+          {/* Coached games (auto-saved) */}
+          {coachedGames.length > 0 && (
+            <section>
+              <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
+                陪練紀錄{" "}
+                <span className="text-primary font-bold">
+                  {coachedGames.length}
+                </span>
+              </h3>
+              <p className="text-[11px] text-muted-foreground mb-2">
+                每盤陪練自動儲存。點開復盤失誤與關鍵局面，或從那個局面重練。
+              </p>
+              <div className="space-y-1.5">
+                {coachedGames.map((game) => (
+                  <CoachedGameRow
+                    key={game.id}
+                    game={game}
+                    onLoad={handleLoad}
+                    onDelete={handleDelete}
+                    onPracticeMoment={handlePracticeMoment}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+
           {/* Manual saves */}
           <section>
             <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
               Saved Games{" "}
-              {savedGames.length > 0 && (
+              {manualGames.length > 0 && (
                 <span className="text-primary font-bold">
-                  {savedGames.length}
+                  {manualGames.length}
                 </span>
               )}
             </h3>
 
-            {savedGames.length === 0 ? (
+            {manualGames.length === 0 ? (
               <div className="text-center py-8 text-sm text-muted-foreground">
                 <FolderOpen className="h-8 w-8 mx-auto mb-2 opacity-30" />
                 No saved games yet.
@@ -229,7 +280,7 @@ export default function SavedGamesDialog({
               </div>
             ) : (
               <div className="space-y-1.5">
-                {savedGames.map((game) => (
+                {manualGames.map((game) => (
                   <GameRow
                     key={game.id}
                     game={game}

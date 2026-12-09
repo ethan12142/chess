@@ -4,11 +4,14 @@ import {
   ChevronDown,
   Compass,
   ChevronRight,
+  Eye,
   Lightbulb,
   Loader2,
   Sparkles,
   Target,
   Undo2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -24,10 +27,19 @@ import {
   getModel,
   getProvider,
 } from "@/hooks/use-ai-chat";
+import useCoachVoice from "@/hooks/use-coach-voice";
 import { describeScan, scanPosition } from "@/lib/board-scan";
 import { pvToSan } from "@/lib/chess-helpers";
+import { isNotable, solvedFirstTry } from "@/lib/coached-game";
 import { VERDICT_LABELS } from "@/lib/critical-moment";
-import { explainMoment, guideCriticalMoment } from "@/lib/sparring-ai";
+import { mistakeDirection } from "@/lib/mistake-direction";
+import {
+  explainMoment,
+  guideCriticalMoment,
+  guideMistake,
+} from "@/lib/sparring-ai";
+import { isSpeechSupported, speak } from "@/lib/speech";
+import { resultLine, sanToSpeech, speakableText } from "@/lib/spoken-coach";
 
 const VERDICT_STYLES = {
   best: "bg-emerald-500/15 text-emerald-400 border-emerald-500/30",
@@ -50,6 +62,28 @@ const VerdictBadge = ({ verdict }) =>
     </span>
   );
 
+// ── 🔊 Read a piece of text aloud (for students who can't read it) ───────
+const SpeakButton = ({ text, title = "唸給我聽" }) =>
+  isSpeechSupported() && text ? (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        speak(speakableText(text), { interrupt: true });
+      }}
+      title={title}
+      className="inline-flex items-center justify-center h-6 w-6 rounded-md text-primary hover:bg-primary/10 shrink-0"
+    >
+      <Volume2 className="h-3.5 w-3.5" />
+    </button>
+  ) : null;
+
+const momentSpeech = (moment, reveal) =>
+  `${sanToSpeech(moment.san)}。${
+    resultLine({ moment, simple: false, reveal }) ||
+    (["best", "good"].includes(moment.verdict) ? "這步下得好。" : "")
+  }${moment.thoughts ? `你當時的想法是：${moment.thoughts}` : ""}`;
+
 const aiSettings = () => {
   const provider = getProvider();
   return provider === "google"
@@ -57,78 +91,146 @@ const aiSettings = () => {
     : { provider, apiKey: getApiKey(), model: getModel() };
 };
 
-// ── After a move: the answer, the punishing line, and the AI's explanation ─
+const SCAN_STYLES = {
+  danger: "border-rose-500/30 bg-rose-500/10",
+  chance: "border-emerald-500/30 bg-emerald-500/10",
+  tip: "border-border bg-background/60",
+};
+const SCAN_ICONS = { danger: "⚠️", chance: "👀", tip: "💡" };
+
+// ── After a move: first a direction to think in, the answer on request ──
 const MomentDetails = ({ moment }) => {
+  const isMiss = !["best", "good"].includes(moment.verdict);
+  // A student who already asked for the answer (hint 3/3) sees it straight away.
+  const [revealed, setRevealed] = useState(
+    !isMiss || (moment.hintsUsed ?? 0) >= 3,
+  );
+  const [guide, setGuide] = useState("");
   const [explanation, setExplanation] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const settings = aiSettings();
+  const direction = isMiss ? mistakeDirection(moment) : [];
 
-  const handleExplain = async () => {
+  const ask = async (request, setText) => {
     setLoading(true);
     setError("");
     try {
-      setExplanation(
-        await explainMoment({ moment, elo: getElo(), ...settings }),
-      );
+      setText(await request({ moment, elo: getElo(), ...settings }));
     } catch (error_) {
-      setError(error_.message || "AI 解說失敗");
+      setError(error_.message || "AI 回覆失敗");
     } finally {
       setLoading(false);
     }
   };
 
+  const aiButton = (label, onClick) => (
+    <Button
+      size="sm"
+      variant="secondary"
+      onClick={onClick}
+      disabled={loading}
+      className="gap-1.5 h-7 text-xs"
+    >
+      {loading ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+      ) : (
+        <Sparkles className="h-3.5 w-3.5" />
+      )}
+      {label}
+    </Button>
+  );
+
+  const aiText = (text, title) => (
+    <div className="rounded-md bg-primary/5 border border-primary/20 p-2 text-sm text-foreground prose prose-sm prose-invert max-w-none">
+      <SpeakButton text={text} title={title} />
+      <ReactMarkdown>{text}</ReactMarkdown>
+    </div>
+  );
+
   return (
     <div className="space-y-2 text-xs">
-      <p className="text-muted-foreground">
+      <p className="text-muted-foreground flex items-center gap-1">
         勝率 {pct(moment.winBefore)} → {pct(moment.winAfter)}
+        <SpeakButton
+          text={momentSpeech(moment, revealed)}
+          title="唸出這步的說明"
+        />
       </p>
-      {moment.bestSan && moment.bestSan !== moment.san && (
-        <p>
-          <span className="text-muted-foreground">最佳著：</span>
-          <span className="font-semibold text-foreground">
-            {moment.bestSan}
-          </span>
-          <span className="text-muted-foreground">
-            {"　"}
-            {moment.bestLineSan.join(" ")}
-          </span>
-        </p>
-      )}
-      {moment.refutationSan.length > 0 && moment.verdict !== "best" && (
-        <p>
-          <span className="text-muted-foreground">
-            你下 {moment.san} 之後，對手最好的應對：
-          </span>
-          <span className="text-foreground">
-            {moment.refutationSan.join(" ")}
-          </span>
-        </p>
-      )}
       {moment.thoughts && (
         <p className="text-muted-foreground italic">
           你當時的想法：「{moment.thoughts}」
         </p>
       )}
-      {explanation ? (
-        <div className="rounded-md bg-primary/5 border border-primary/20 p-2 text-sm text-foreground prose prose-sm prose-invert max-w-none">
-          <ReactMarkdown>{explanation}</ReactMarkdown>
+
+      {!revealed && direction.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-[11px] font-semibold text-foreground flex items-center gap-1">
+            <Compass className="h-3 w-3 text-primary" />
+            想一想哪裡想偏了（還沒給答案）
+          </p>
+          {direction.map((line) => (
+            <p
+              key={line.text}
+              className={`text-xs text-foreground rounded-md border px-2 py-1.5 flex gap-1.5 ${SCAN_STYLES[line.tone]}`}
+            >
+              <span className="shrink-0">{SCAN_ICONS[line.tone]}</span>
+              <span>{line.text}</span>
+            </p>
+          ))}
         </div>
-      ) : settings.apiKey ? (
-        <Button
-          size="sm"
-          variant="secondary"
-          onClick={handleExplain}
-          disabled={loading}
-          className="gap-1.5 h-7 text-xs"
-        >
-          {loading ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Sparkles className="h-3.5 w-3.5" />
+      )}
+      {!revealed && guide && aiText(guide, "唸出教練的引導")}
+
+      {revealed ? (
+        <>
+          {moment.bestSan && moment.bestSan !== moment.san && (
+            <p>
+              <span className="text-muted-foreground">最佳著：</span>
+              <span className="font-semibold text-foreground">
+                {moment.bestSan}
+              </span>
+              <span className="text-muted-foreground">
+                {"　"}
+                {moment.bestLineSan.join(" ")}
+              </span>
+            </p>
           )}
-          請 AI 教練解釋
-        </Button>
+          {moment.refutationSan.length > 0 && moment.verdict !== "best" && (
+            <p>
+              <span className="text-muted-foreground">
+                你下 {moment.san} 之後，對手最好的應對：
+              </span>
+              <span className="text-foreground">
+                {moment.refutationSan.join(" ")}
+              </span>
+            </p>
+          )}
+        </>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setRevealed(true)}
+          className="text-[11px] text-primary flex items-center gap-1 hover:underline"
+        >
+          <Eye className="h-3 w-3" />
+          想過了，看答案（最佳著與對手的應對）
+        </button>
+      )}
+
+      {revealed && explanation && aiText(explanation, "唸出 AI 教練的解說")}
+      {settings.apiKey ? (
+        revealed ? (
+          !explanation &&
+          aiButton("請 AI 教練解釋", () => ask(explainMoment, setExplanation))
+        ) : (
+          aiButton(
+            guide
+              ? "再引導我一次（不說答案）"
+              : "請教練帶我想哪裡錯了（不說答案）",
+            () => ask(guideMistake, setGuide),
+          )
+        )
       ) : (
         <p className="text-[11px] text-muted-foreground">
           在 Settings 設定 AI API key，就能請 AI 教練解釋。
@@ -177,6 +279,7 @@ const CoachGuide = ({ sparring, game }) => {
     <div className="space-y-1.5">
       {guide && (
         <div className="rounded-md bg-background/60 border border-border p-2 text-sm text-foreground prose prose-sm prose-invert max-w-none">
+          <SpeakButton text={guide} title="唸出教練的引導" />
           <ReactMarkdown>{guide}</ReactMarkdown>
         </div>
       )}
@@ -223,10 +326,8 @@ const SegmentRow = ({ label, value, onChange, options }) => (
 );
 
 // ── Moments worth keeping: critical positions and real mistakes ─────────
-const isNotable = (m) =>
-  m.critical || ["inaccuracy", "mistake", "blunder"].includes(m.verdict);
-
-const LogRow = ({ moment }) => {
+// Also used by the saved coached games' review (saved-games-dialog).
+export const LogRow = ({ moment, children }) => {
   const [open, setOpen] = useState(false);
   return (
     <div className="rounded-md border border-border/60 bg-secondary/20">
@@ -266,18 +367,12 @@ const LogRow = ({ moment }) => {
       {open && (
         <div className="px-2 pb-2">
           <MomentDetails moment={moment} />
+          {children}
         </div>
       )}
     </div>
   );
 };
-
-const SCAN_STYLES = {
-  danger: "border-rose-500/30 bg-rose-500/10",
-  chance: "border-emerald-500/30 bg-emerald-500/10",
-  tip: "border-border bg-background/60",
-};
-const SCAN_ICONS = { danger: "⚠️", chance: "👀", tip: "💡" };
 
 // ── "Where do I start?": board facts to look at, never the move itself ────
 const ThinkingScan = ({ sparring, game }) => {
@@ -337,6 +432,7 @@ export default function SparringPanel({
   const { phase, critical, isRetry, result, log, thoughts, setThoughts } =
     sparring;
   const [showRefutation, setShowRefutation] = useState(false);
+  const voice = useCoachVoice({ sparring, game, playerColor, selfPlay });
 
   // Reset the per-turn reveals whenever a new turn starts.
   const [hintTurn, setHintTurn] = useState(null);
@@ -350,10 +446,7 @@ export default function SparringPanel({
 
   const notable = log.filter(isNotable);
   const criticalMoments = log.filter((m) => m.critical);
-  const solved = criticalMoments.filter(
-    (m) =>
-      !m.retried && m.hintsUsed < 3 && ["best", "good"].includes(m.verdict),
-  );
+  const solved = criticalMoments.filter(solvedFirstTry);
 
   return (
     <div className="flex flex-col h-full border-l border-border bg-card">
@@ -363,19 +456,66 @@ export default function SparringPanel({
         <span className="text-[11px] text-muted-foreground truncate">
           vs {opponentLabel}
         </span>
+        {voice.supported && (
+          <button
+            type="button"
+            onClick={() => voice.setEnabled(!voice.enabled)}
+            title={
+              voice.enabled
+                ? "關閉語音朗讀"
+                : "開啟語音朗讀（教練的話會唸出來）"
+            }
+            className={`ml-auto flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] ${
+              voice.enabled
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {voice.enabled ? (
+              <Volume2 className="h-4 w-4" />
+            ) : (
+              <VolumeX className="h-4 w-4" />
+            )}
+            語音
+          </button>
+        )}
         <button
           onClick={onExit}
           title="離開陪練模式"
-          className="ml-auto text-muted-foreground hover:text-foreground"
+          className={`${voice.supported ? "" : "ml-auto "}text-muted-foreground hover:text-foreground`}
         >
           <X className="h-4 w-4" />
         </button>
       </div>
 
+      {voice.enabled && (
+        <div className="flex items-center gap-2 px-3 py-2 border-b border-border bg-primary/5">
+          <button
+            type="button"
+            onClick={voice.replay}
+            title="再聽一次"
+            className="flex items-center justify-center gap-2 h-12 flex-1 rounded-lg bg-primary text-primary-foreground text-base font-semibold hover:bg-primary/90"
+          >
+            <Volume2 className="h-6 w-6" />
+            再聽一次
+          </button>
+          <SegmentRow
+            label="說法"
+            value={voice.simple ? "simple" : "normal"}
+            onChange={(value) => voice.setSimple(value === "simple")}
+            options={[
+              ["simple", "簡單"],
+              ["normal", "一般"],
+            ]}
+          />
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
         <p className="text-[11px] text-muted-foreground">
           評估條和提示都先關掉。教練只在關鍵時刻打斷你。想重走任何一步，按左上角的
-          Undo（會連對手的回應一起收回）。
+          Undo（會連對手的回應一起收回）。這盤（含失誤、提示、悔棋）會自動存到
+          Saved Games 的「陪練紀錄」，之後可以復盤或從任一關鍵局面重練。
         </p>
 
         <div className="space-y-1.5">
