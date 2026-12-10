@@ -296,6 +296,7 @@ export default function OpeningTrainerMode({
   const [openingName, setOpeningName] = useState("");
   const [showHumans, setShowHumans] = useState(false);
   const [mistakeCount, setMistakeCount] = useState(0);
+  const [inaccuracyCount, setInaccuracyCount] = useState(0);
   const [result, setResult] = useState(null);
   const [steering, setSteering] = useState(false);
   const [cardHere, setCardHere] = useState(null);
@@ -397,14 +398,24 @@ export default function OpeningTrainerMode({
 
   /** Centipawns each candidate move costs the side to move at `fen`. */
   const evaluateCandidates = useCallback(
-    async (fen, candidates) => {
-      const bestCp = scoreToCp(await analyze(fen, TRAP_DEPTH));
+    async (fen, candidates, isWanted = () => true) => {
+      const base = await analyze(fen, TRAP_DEPTH);
+      const bestCp = scoreToCp(base);
       const evaluated = [];
       for (const move of candidates) {
+        // Stop early once nobody needs the answer (the player already moved),
+        // so these searches don't hold up the check of that move.
+        if (!isWanted()) break;
         const next = new Chess(fen);
+        let played;
         try {
-          next.move(move.san);
+          played = next.move(move.san);
         } catch {
+          continue;
+        }
+        // The engine's own top move loses nothing, whatever a second search says.
+        if (played.lan === base.bestMove) {
+          evaluated.push({ move, loss: 0 });
           continue;
         }
         const afterCp = next.isCheckmate()
@@ -630,6 +641,9 @@ export default function OpeningTrainerMode({
           const evaluated = await evaluateCandidates(
             fenBefore,
             trapCandidates(data, 0.05),
+            () =>
+              session === sessionReference.current &&
+              chessReference.current.fen() === fenBefore,
           );
           if (
             session === sessionReference.current &&
@@ -696,6 +710,7 @@ export default function OpeningTrainerMode({
       setExplorer(null);
       setOpeningName("");
       setMistakeCount(0);
+      setInaccuracyCount(0);
       setResult(null);
       setError("");
       setPhase("train");
@@ -748,7 +763,12 @@ export default function OpeningTrainerMode({
       }
 
       const bestCp = scoreToCp(before);
-      const loss = centipawnLoss(bestCp, scoreToCp(after));
+      // Stockfish's own top move is never a loss: two separate searches can
+      // disagree by more than a pawn in sharp positions.
+      const loss =
+        move.lan === before.bestMove
+          ? 0
+          : centipawnLoss(bestCp, scoreToCp(after));
       const verdict = classifyPlayerMove(loss);
       const stats = moveStats(explorerReference.current, move.san, playerColor);
       const bestSan = uciToSan(fenBefore, before.bestMove);
@@ -802,6 +822,8 @@ export default function OpeningTrainerMode({
       // Inaccuracies stay on the board but still go into the mistake book.
       if (verdict === "inaccuracy") {
         missedReference.current.add(positionKey(fenBefore));
+        missCountReference.current += 1;
+        setInaccuracyCount((count) => count + 1);
         updateProgress((current) =>
           recordMistake(current, {
             fen: fenBefore,
@@ -1299,6 +1321,7 @@ export default function OpeningTrainerMode({
                     ? ` · 資料庫 ${explorer.total.toLocaleString()} 盤`
                     : ""}
                   {mistakeCount > 0 ? ` · 失誤 ${mistakeCount} 次` : ""}
+                  {inaccuracyCount > 0 ? ` · 不精確 ${inaccuracyCount} 次` : ""}
                 </p>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -1529,9 +1552,16 @@ export default function OpeningTrainerMode({
                 </p>
                 <p className="text-sm opacity-90">
                   {result.reason}。
-                  {mistakeCount === 0
+                  {mistakeCount === 0 && inaccuracyCount === 0
                     ? "整條線沒有失誤。"
-                    : `途中失誤 ${mistakeCount} 次（已退回重下）。`}
+                    : `${[
+                        mistakeCount > 0 &&
+                          `途中失誤 ${mistakeCount} 次（已退回重下）`,
+                        inaccuracyCount > 0 &&
+                          `不精確 ${inaccuracyCount} 次（已記入錯題本）`,
+                      ]
+                        .filter(Boolean)
+                        .join("、")}。`}
                 </p>
                 <div className="flex gap-2 pt-1">
                   <Button size="sm" onClick={() => start()}>

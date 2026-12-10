@@ -228,7 +228,7 @@ export const normalizeExplorer = (data) => {
 };
 
 // In-memory cache, backed by localStorage so repeated drills of the same
-// opening don't hit the explorer's rate limit. Each entry is small (~1 KB).
+// opening don't hit the explorer's rate limit. Each entry is ~2K characters.
 const CACHE_PREFIX = "opening-explorer:";
 const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const memoryCache = new Map();
@@ -247,7 +247,9 @@ const readCache = (key) => {
   }
 };
 
-const MAX_CACHE_ENTRIES = 1500;
+// About 2K characters per entry: ~400 entries stay under 1M characters,
+// well inside even Safari's localStorage quota.
+const MAX_CACHE_ENTRIES = 400;
 
 /**
  * Drop expired explorer entries, then the oldest ones beyond `keep`, so the

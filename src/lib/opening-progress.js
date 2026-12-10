@@ -10,6 +10,7 @@
 // trainer preset, and syncs through cloud sync's kv store.
 
 import { kvChanged, registerSyncedKeys } from "@/lib/cloud-sync";
+import { pruneExplorerCache } from "@/lib/opening-trainer";
 
 export const OPENING_PROGRESS_KEY = "opening-trainer-progress";
 
@@ -61,12 +62,19 @@ export const savePresetProgress = (profileId, presetId, progress) => {
   const all = readAll();
   const key = profileId ?? "default";
   all[key] = { ...all[key], [presetId]: progress };
+  const value = JSON.stringify(all);
   try {
-    localStorage.setItem(OPENING_PROGRESS_KEY, JSON.stringify(all));
-    kvChanged(OPENING_PROGRESS_KEY);
+    localStorage.setItem(OPENING_PROGRESS_KEY, value);
   } catch {
-    // Storage full or unavailable: progress just isn't kept.
+    // Storage full: the explorer cache can be refetched, progress can't.
+    try {
+      pruneExplorerCache(localStorage, 0);
+      localStorage.setItem(OPENING_PROGRESS_KEY, value);
+    } catch {
+      return;
+    }
   }
+  kvChanged(OPENING_PROGRESS_KEY);
 };
 
 // ── Cards ────────────────────────────────────────────────────────────────────

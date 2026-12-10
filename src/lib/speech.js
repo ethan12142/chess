@@ -35,6 +35,10 @@ if (synth()) {
   synth().addEventListener?.("voiceschanged", () => synth().getVoices());
 }
 
+// Chrome can garbage-collect an utterance mid-speech and never fire its end
+// event; holding the ones in flight here prevents that.
+const activeUtterances = new Set();
+
 /**
  * Speak `text`. By default it queues after whatever is being said; pass
  * `interrupt` to cut that off first (for things the student just asked for).
@@ -52,16 +56,16 @@ export const speak = (text, { interrupt = false, rate = 0.95, onEnd } = {}) => {
   if (voice) utterance.voice = voice;
   utterance.lang = voice?.lang ?? "zh-TW";
   utterance.rate = rate;
-  if (onEnd) {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      onEnd();
-    };
-    utterance.addEventListener("end", finish);
-    utterance.addEventListener("error", finish);
-  }
+  activeUtterances.add(utterance);
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    activeUtterances.delete(utterance);
+    onEnd?.();
+  };
+  utterance.addEventListener("end", finish);
+  utterance.addEventListener("error", finish);
   s.speak(utterance);
 };
 

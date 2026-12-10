@@ -134,6 +134,9 @@ const App = () => {
   // Who plays the other side in coached play: Stockfish, or the student
   // themself (both sides by hand, coaching only their own side).
   const [sparringOpponent, setSparringOpponent] = useState("engine");
+  // Opponent settings to restore after coached play started from the
+  // opening trainer (which sets its own Stockfish strength).
+  const restoreAfterTrainerReference = useRef(null);
   useEffect(() => {
     sparringReference.current = sparringOn;
   }, [sparringOn]);
@@ -1248,6 +1251,12 @@ const App = () => {
       playerColorReference.current = color;
       setBoardOrientation(color);
       handleLoadPosition({ game: g, keepOpponent: true });
+      // The trainer's strength is for this game only: put the user's own
+      // settings back when coached play ends.
+      restoreAfterTrainerReference.current ??= {
+        difficulty,
+        sparringOpponent,
+      };
       prepareSparringOpponent();
       setSparringOpponent("engine");
       setOpponent("engine");
@@ -1270,7 +1279,13 @@ const App = () => {
       // Let the switch to an Elo-limited Stockfish settle before it moves.
       setTimeout(() => triggerAIMoveReference.current?.(g.fen(), history), 150);
     },
-    [handleLoadPosition, prepareSparringOpponent, sparring],
+    [
+      difficulty,
+      handleLoadPosition,
+      prepareSparringOpponent,
+      sparring,
+      sparringOpponent,
+    ],
   );
 
   // Practice a moment from a saved coached game: replay that game to the
@@ -1371,6 +1386,12 @@ const App = () => {
     sparringReference.current = false;
     setSparringOn(false);
     sparring.stop();
+    const restore = restoreAfterTrainerReference.current;
+    if (restore) {
+      restoreAfterTrainerReference.current = null;
+      setDifficulty(restore.difficulty);
+      setSparringOpponent(restore.sparringOpponent);
+    }
     updateEvalBar(gameReference.current.fen());
   }, [sparring, updateEvalBar]);
 
