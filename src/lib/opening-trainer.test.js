@@ -1,0 +1,214 @@
+import { Chess } from "chess.js";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  centipawnLoss,
+  classifyPlayerMove,
+  explorerQuery,
+  fetchExplorer,
+  formatEval,
+  isOutOfBook,
+  MAX_TRAINING_PLY,
+  moveStats,
+  normalizeExplorer,
+  OPPONENT_STYLES,
+  pickOpponentMove,
+  resultVerdict,
+  scoreToCp,
+  TRAINER_PRESETS,
+} from "@/lib/opening-trainer";
+
+// Shape of a real explorer.lichess.ovh/lichess response (trimmed).
+const RAW = {
+  white: 600,
+  draws: 100,
+  black: 300,
+  moves: [
+    { uci: "e7e6", san: "e6", white: 300, draws: 60, black: 140 },
+    { uci: "d5c4", san: "dxc4", white: 150, draws: 20, black: 80 },
+    { uci: "c7c6", san: "c6", white: 140, draws: 19, black: 71 },
+    { uci: "e7e5", san: "e5", white: 10, draws: 1, black: 9 },
+  ],
+  opening: { eco: "D06", name: "Queen's Gambit" },
+};
+
+describe("normalizeExplorer", () => {
+  it("sums games per move and keeps the opening name", () => {
+    const data = normalizeExplorer(RAW);
+    expect(data.total).toBe(1000);
+    expect(data.moves[0]).toMatchObject({ san: "e6", games: 500 });
+    expect(data.opening).toEqual({ eco: "D06", name: "Queen's Gambit" });
+  });
+
+  it("copes with an empty position", () => {
+    expect(normalizeExplorer({})).toEqual({
+      total: 0,
+      moves: [],
+      opening: null,
+    });
+  });
+});
+
+describe("explorerQuery", () => {
+  it("joins ratings and speeds and asks for no game lists", () => {
+    const query = new URLSearchParams(
+      explorerQuery("fen here", { ratings: [1600, 1800], speeds: ["rapid"] }),
+    );
+    expect(query.get("ratings")).toBe("1600,1800");
+    expect(query.get("speeds")).toBe("rapid");
+    expect(query.get("topGames")).toBe("0");
+  });
+});
+
+describe("pickOpponentMove", () => {
+  const explorer = normalizeExplorer(RAW);
+
+  it("follows real frequencies in mainline style", () => {
+    // 500 / 1000 games are e6: a roll in the first half lands on it.
+    expect(
+      pickOpponentMove(explorer, OPPONENT_STYLES.mainline, () => 0.49).san,
+    ).toBe("e6");
+    expect(
+      pickOpponentMove(explorer, OPPONENT_STYLES.mainline, () => 0.999).san,
+    ).toBe("e5");
+  });
+
+  it("drops moves below the minimum share", () => {
+    const style = { exponent: 1, minShare: 0.05 };
+    const seen = new Set(
+      [0, 0.3, 0.6, 0.9, 0.9999].map(
+        (roll) => pickOpponentMove(explorer, style, () => roll).san,
+      ),
+    );
+    expect(seen.has("e5")).toBe(false);
+  });
+
+  it("makes sidelines likelier in explore style", () => {
+    const share = (style) => {
+      const weights = explorer.moves.map((m) => m.games ** style.exponent);
+      return weights[3] / weights.reduce((a, b) => a + b, 0);
+    };
+    expect(share(OPPONENT_STYLES.explore)).toBeGreaterThan(
+      share(OPPONENT_STYLES.mainline) * 3,
+    );
+  });
+
+  it("returns null without games", () => {
+    expect(
+      pickOpponentMove({ total: 0, moves: [] }, OPPONENT_STYLES.mainline),
+    ).toBeNull();
+  });
+});
+
+describe("isOutOfBook", () => {
+  it("stops on thin data, missing data or the ply limit", () => {
+    expect(isOutOfBook({ total: 10 }, 6)).toBe(true);
+    expect(isOutOfBook(null, 6)).toBe(true);
+    expect(isOutOfBook({ total: 5000 }, MAX_TRAINING_PLY)).toBe(true);
+    expect(isOutOfBook({ total: 5000 }, 6)).toBe(false);
+  });
+});
+
+describe("scoring", () => {
+  it("maps mates beyond material", () => {
+    expect(scoreToCp({ isMate: true, mateIn: 3, scoreCp: null })).toBe(9997);
+    expect(scoreToCp({ isMate: true, mateIn: -2, scoreCp: null })).toBe(-9998);
+    expect(scoreToCp({ isMate: false, mateIn: null, scoreCp: 42 })).toBe(42);
+  });
+
+  it("measures loss against the best move", () => {
+    // Best keeps +0.30; after the move the opponent is +0.50 → mover -0.50.
+    expect(centipawnLoss(30, 50)).toBe(80);
+    // Finding something better than the engine's pick never goes negative.
+    expect(centipawnLoss(30, -60)).toBe(0);
+  });
+
+  it("classifies moves by loss", () => {
+    expect(classifyPlayerMove(20)).toBe("good");
+    expect(classifyPlayerMove(60)).toBe("inaccuracy");
+    expect(classifyPlayerMove(200)).toBe("mistake");
+  });
+
+  it("grades the final position", () => {
+    expect(resultVerdict(100)).toMatchObject({
+      level: "advantage",
+      passed: true,
+    });
+    expect(resultVerdict(-10)).toMatchObject({ level: "solid", passed: true });
+    expect(resultVerdict(-80)).toMatchObject({ level: "worse", passed: false });
+    expect(resultVerdict(-300)).toMatchObject({ level: "lost", passed: false });
+  });
+
+  it("formats evals from the player's side", () => {
+    expect(formatEval(35)).toBe("+0.35");
+    expect(formatEval(-120)).toBe("-1.20");
+    expect(formatEval(9997)).toBe("#3");
+  });
+});
+
+describe("moveStats", () => {
+  it("matches by SAN and scores from the mover's side", () => {
+    const stats = moveStats(normalizeExplorer(RAW), "dxc4", "black");
+    expect(stats.games).toBe(250);
+    expect(stats.share).toBeCloseTo(0.25);
+    expect(stats.score).toBeCloseTo((80 + 10) / 250);
+  });
+
+  it("matches castling despite the explorer's king-takes-rook UCI", () => {
+    const explorer = normalizeExplorer({
+      white: 1,
+      draws: 0,
+      black: 0,
+      moves: [{ uci: "e1h1", san: "O-O", white: 1, draws: 0, black: 0 }],
+    });
+    expect(moveStats(explorer, "O-O+", "white")?.games).toBe(1);
+  });
+
+  it("is null for a move nobody played", () => {
+    expect(moveStats(normalizeExplorer(RAW), "h6", "black")).toBeNull();
+  });
+});
+
+describe("fetchExplorer", () => {
+  it("sends the token and caches by position", async () => {
+    const fetchImpl = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => RAW,
+    }));
+    const options = {
+      ratings: [1600],
+      speeds: ["rapid"],
+      token: " abc ",
+      fetchImpl,
+    };
+    const fen = "rnbqkbnr/ppp1pppp/8/3p4/2PP4/8/PP2PPPP/RNBQKBNR b KQkq - 0 2";
+    const first = await fetchExplorer(fen, options);
+    // Same position, different move counters → cache hit.
+    await fetchExplorer(fen.replace("0 2", "0 9"), options);
+    expect(first.total).toBe(1000);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][1].headers.Authorization).toBe("Bearer abc");
+  });
+
+  it("explains a missing token", async () => {
+    const fetchImpl = async () => ({ ok: false, status: 401 });
+    await expect(
+      fetchExplorer("8/8/8/8/8/8/8/K6k w - - 0 1", {
+        ratings: [1600],
+        speeds: ["rapid"],
+        token: "",
+        fetchImpl,
+      }),
+    ).rejects.toThrow("token");
+  });
+});
+
+describe("TRAINER_PRESETS", () => {
+  it("are legal lines", () => {
+    for (const preset of TRAINER_PRESETS) {
+      const chess = new Chess();
+      for (const san of preset.moves) expect(chess.move(san)).toBeTruthy();
+    }
+  });
+});

@@ -14,6 +14,7 @@ import {
   ExternalLink,
   LayoutGrid,
   Swords,
+  Crosshair,
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 
@@ -145,6 +146,7 @@ const ControlBar = ({
   onOpenGameArchive,
   onOpenWeaknessDashboard,
   onOpenTacticsNotebook,
+  onOpenOpeningTrainer,
   onOpenLichess,
   onSetPosition,
   opponent,
@@ -239,6 +241,16 @@ const ControlBar = ({
       <Button variant="ghost" size="sm" onClick={onOpenTacticsNotebook}>
         <Swords className="h-4 w-4" />
         Tactics Notebook
+      </Button>
+
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onOpenOpeningTrainer}
+        title="對手照 Lichess 真人走法下，Stockfish 檢查你的開局到中局"
+      >
+        <Crosshair className="h-4 w-4" />
+        Opening Trainer
       </Button>
 
       <Button

@@ -12,6 +12,7 @@ import GameReportDialog from "@/components/game-report-dialog";
 import MoveHistorySidebar from "@/components/move-history-sidebar";
 import OpeningDrillMode from "@/components/opening-drill-mode";
 import OpeningStatsPanel from "@/components/opening-stats-panel";
+import OpeningTrainerMode from "@/components/opening-trainer-mode";
 import PositionInsightsPanel from "@/components/position-insights-panel";
 import PositionSetupDialog from "@/components/position-setup-dialog";
 import ProfileManagerDialog from "@/components/profile-manager-dialog";
@@ -268,6 +269,7 @@ const App = () => {
   // ── Training modes ───────────────────────────────────────────────────────
   const [puzzleOpen, setPuzzleOpen] = useState(false);
   const [openingDrillOpen, setOpeningDrillOpen] = useState(false);
+  const [openingTrainerOpen, setOpeningTrainerOpen] = useState(false);
   const [endgameOpen, setEndgameOpen] = useState(false);
   const [openingStatsOpen, setOpeningStatsOpen] = useState(false);
 
@@ -1493,6 +1495,7 @@ const App = () => {
         onOpenGameArchive={() => setArchiveOpen(true)}
         onOpenWeaknessDashboard={() => setWeaknessDashboardOpen(true)}
         onOpenTacticsNotebook={() => setTacticsNotebookOpen(true)}
+        onOpenOpeningTrainer={() => setOpeningTrainerOpen(true)}
         onOpenLichess={handleOpenLichess}
         opponent={opponent}
         onOpponentChange={(next) => {
@@ -1757,6 +1760,12 @@ const App = () => {
       )}
       {openingDrillOpen && (
         <OpeningDrillMode onClose={() => setOpeningDrillOpen(false)} />
+      )}
+      {openingTrainerOpen && (
+        <OpeningTrainerMode
+          onClose={() => setOpeningTrainerOpen(false)}
+          onBack={() => setOpeningTrainerOpen(false)}
+        />
       )}
       {endgameOpen && (
         <EndgameMode

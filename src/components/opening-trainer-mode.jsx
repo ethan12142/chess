@@ -1,0 +1,887 @@
+import { Chess } from "chess.js";
+import {
+  ArrowLeft,
+  ArrowLeftRight,
+  Eye,
+  RefreshCw,
+  Swords,
+  Users,
+  X,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Chessboard } from "react-chessboard";
+
+import { Button } from "@/components/ui/button";
+import { LICHESS_TOKEN_KEY } from "@/lib/lichess-api";
+import {
+  centipawnLoss,
+  classifyPlayerMove,
+  fetchExplorer,
+  formatEval,
+  isOutOfBook,
+  MAX_TRAINING_PLY,
+  moveStats,
+  OPPONENT_STYLES,
+  pickOpponentMove,
+  RATING_BANDS,
+  resultVerdict,
+  scoreToCp,
+  TRAINER_PRESETS,
+} from "@/lib/opening-trainer";
+import { StockfishEngine } from "@/lib/stockfish";
+
+const CHECK_DEPTH = 13;
+const FINAL_DEPTH = 16;
+const OPPONENT_DELAY_MS = 650;
+
+const SPEED_OPTIONS = [
+  { id: "blitz,rapid", label: "快棋＋快速" },
+  { id: "rapid", label: "快速（rapid）" },
+  { id: "blitz", label: "快棋（blitz）" },
+  { id: "rapid,classical", label: "快速＋慢棋" },
+];
+
+const SETTINGS_KEY = "opening-trainer-settings";
+
+const readStorage = (key) => {
+  try {
+    return localStorage.getItem(key) ?? "";
+  } catch {
+    return "";
+  }
+};
+
+const writeStorage = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private mode / quota: settings just won't persist.
+  }
+};
+
+const loadSettings = () => {
+  try {
+    return JSON.parse(readStorage(SETTINGS_KEY) || "{}");
+  } catch {
+    return {};
+  }
+};
+
+const VERDICT_STYLE = {
+  good: { text: "text-green-300", chip: "border-green-500/40 bg-green-500/10" },
+  inaccuracy: {
+    text: "text-yellow-300",
+    chip: "border-yellow-500/40 bg-yellow-500/10",
+  },
+  mistake: { text: "text-red-300", chip: "border-red-500/40 bg-red-500/10" },
+};
+
+const RESULT_STYLE = {
+  advantage: "border-green-500/40 bg-green-500/10 text-green-200",
+  solid: "border-green-500/30 bg-green-500/5 text-green-200",
+  worse: "border-yellow-500/40 bg-yellow-500/10 text-yellow-200",
+  lost: "border-red-500/40 bg-red-500/10 text-red-200",
+};
+
+const pct = (value) => `${Math.round(value * 100)}%`;
+
+/** SAN of a UCI move in a position, or the UCI itself if it doesn't parse. */
+const uciToSan = (fen, uci) => {
+  if (!uci) return "";
+  try {
+    const move = new Chess(fen).move({
+      from: uci.slice(0, 2),
+      to: uci.slice(2, 4),
+      promotion: uci[4],
+    });
+    return move?.san ?? uci;
+  } catch {
+    return uci;
+  }
+};
+
+/**
+ * Opening practice against a human-like opponent: the opponent's moves are
+ * sampled from the Lichess Opening Explorer at a chosen rating band, and
+ * Stockfish checks the player's moves until the game leaves book.
+ */
+export default function OpeningTrainerMode({ onClose, onBack }) {
+  const saved = useRef(loadSettings()).current;
+
+  const [phase, setPhase] = useState("setup");
+  const [presetId, setPresetId] = useState(saved.presetId ?? "qg-white");
+  const [bandId, setBandId] = useState(saved.bandId ?? "1600-2000");
+  const [speedsId, setSpeedsId] = useState(saved.speedsId ?? "blitz,rapid");
+  const [styleId, setStyleId] = useState(saved.styleId ?? "mainline");
+  const [token, setToken] = useState(() => readStorage(LICHESS_TOKEN_KEY));
+  const [tokenDraft, setTokenDraft] = useState("");
+
+  const chessReference = useRef(new Chess());
+  const engineReference = useRef(null);
+  const sessionReference = useRef(0);
+  const bestReference = useRef(null);
+  const explorerReference = useRef(null);
+  // runTurn calls itself after the opponent moves; a ref breaks the cycle.
+  const runTurnReference = useRef(() => {});
+
+  const [fen, setFen] = useState(chessReference.current.fen());
+  const [orientation, setOrientation] = useState("white");
+  const [status, setStatus] = useState("idle");
+  const [error, setError] = useState("");
+  const [history, setHistory] = useState([]);
+  const [lastMove, setLastMove] = useState(null);
+  const [feedback, setFeedback] = useState(null);
+  const [revealed, setRevealed] = useState(false);
+  const [explorer, setExplorer] = useState(null);
+  const [openingName, setOpeningName] = useState("");
+  const [showHumans, setShowHumans] = useState(false);
+  const [mistakeCount, setMistakeCount] = useState(0);
+  const [result, setResult] = useState(null);
+
+  const preset =
+    TRAINER_PRESETS.find((entry) => entry.id === presetId) ??
+    TRAINER_PRESETS[0];
+  const playerColor = preset.side;
+  const band =
+    RATING_BANDS.find((entry) => entry.id === bandId) ?? RATING_BANDS[2];
+  const style = OPPONENT_STYLES[styleId] ?? OPPONENT_STYLES.mainline;
+
+  useEffect(
+    () => () => {
+      sessionReference.current += 1;
+      engineReference.current?.destroy();
+    },
+    [],
+  );
+
+  const engine = () => {
+    if (!engineReference.current) {
+      engineReference.current = new StockfishEngine();
+    }
+    return engineReference.current;
+  };
+
+  const explorerOptions = useCallback(
+    () => ({ ratings: band.ratings, speeds: speedsId.split(","), token }),
+    [band, speedsId, token],
+  );
+
+  // ── Finish: evaluate where book ended ─────────────────────────────────────
+  const finish = useCallback(
+    async (session, reason) => {
+      const chess = chessReference.current;
+      setStatus("finishing");
+      setFeedback(null);
+
+      let playerCp;
+      if (chess.isCheckmate()) {
+        playerCp = chess.turn() === playerColor[0] ? -10_000 : 10_000;
+      } else if (chess.isGameOver()) {
+        playerCp = 0;
+      } else {
+        try {
+          const analysis = await engine().analyze(chess.fen(), FINAL_DEPTH, 1);
+          if (session !== sessionReference.current) return;
+          const cp = scoreToCp(analysis);
+          playerCp = chess.turn() === playerColor[0] ? cp : -cp;
+        } catch (analysisError) {
+          if (session !== sessionReference.current) return;
+          setError(
+            analysisError instanceof Error
+              ? analysisError.message
+              : "Stockfish 評估失敗",
+          );
+          setStatus("error");
+          return;
+        }
+      }
+
+      setResult({ playerCp, reason, verdict: resultVerdict(playerCp) });
+      setStatus("done");
+    },
+    [playerColor],
+  );
+
+  // ── One turn: opponent samples from the explorer, or wait for the player ──
+  const runTurn = useCallback(
+    async (session) => {
+      const chess = chessReference.current;
+      if (chess.isGameOver()) {
+        finish(session, "棋局結束");
+        return;
+      }
+
+      setStatus("loading");
+      let data;
+      try {
+        data = await fetchExplorer(chess.fen(), explorerOptions());
+      } catch (fetchError) {
+        if (session !== sessionReference.current) return;
+        setError(
+          fetchError instanceof Error
+            ? fetchError.message
+            : "讀取 Lichess 失敗",
+        );
+        setStatus("error");
+        return;
+      }
+      if (session !== sessionReference.current) return;
+
+      explorerReference.current = data;
+      setExplorer(data);
+      if (data.opening?.name) {
+        setOpeningName(`${data.opening.eco} ${data.opening.name}`);
+      }
+
+      const ply = chess.history().length;
+      if (isOutOfBook(data, ply)) {
+        finish(
+          session,
+          ply >= MAX_TRAINING_PLY
+            ? "已走滿 15 回合"
+            : `資料庫裡這個局面只剩 ${data?.total ?? 0} 盤，已離開開局`,
+        );
+        return;
+      }
+
+      if (chess.turn() !== playerColor[0]) {
+        setStatus("opponent");
+        await new Promise((resolve) => setTimeout(resolve, OPPONENT_DELAY_MS));
+        if (session !== sessionReference.current) return;
+
+        const pick = pickOpponentMove(data, style);
+        if (!pick) {
+          finish(session, "這個局面沒有足夠的真人走法");
+          return;
+        }
+        const move = chess.move(pick.san);
+        setFen(chess.fen());
+        setLastMove({ from: move.from, to: move.to });
+        setHistory((items) => [
+          ...items,
+          {
+            san: move.san,
+            by: "opponent",
+            share: pick.games / data.total,
+            games: pick.games,
+          },
+        ]);
+        runTurnReference.current(session);
+        return;
+      }
+
+      // Player's turn: start Stockfish on the position now so the check after
+      // the player's move only needs one more search.
+      setStatus("your-turn");
+      setShowHumans(false);
+      const fenBefore = chess.fen();
+      const pending = engine().analyze(fenBefore, CHECK_DEPTH, 1);
+      pending.catch(() => {});
+      bestReference.current = { fen: fenBefore, pending };
+    },
+    [explorerOptions, finish, playerColor, style],
+  );
+
+  useEffect(() => {
+    runTurnReference.current = runTurn;
+  }, [runTurn]);
+
+  const start = useCallback(() => {
+    writeStorage(
+      SETTINGS_KEY,
+      JSON.stringify({ presetId, bandId, speedsId, styleId }),
+    );
+    sessionReference.current += 1;
+    const session = sessionReference.current;
+
+    const chess = new Chess();
+    for (const san of preset.moves) chess.move(san);
+    chessReference.current = chess;
+
+    setFen(chess.fen());
+    setOrientation(playerColor);
+    setHistory(chess.history().map((san) => ({ san, by: "preset" })));
+    setLastMove(null);
+    setFeedback(null);
+    setRevealed(false);
+    setExplorer(null);
+    setOpeningName("");
+    setMistakeCount(0);
+    setResult(null);
+    setError("");
+    setPhase("train");
+    runTurn(session);
+  }, [bandId, playerColor, preset, presetId, runTurn, speedsId, styleId]);
+
+  // ── Player move: Stockfish judges it, mistakes are taken back ─────────────
+  const checkMove = useCallback(
+    async (session, fenBefore, move) => {
+      const chess = chessReference.current;
+      let before;
+      let after;
+      try {
+        const cached = bestReference.current;
+        before =
+          cached?.fen === fenBefore
+            ? await cached.pending.catch(() =>
+                engine().analyze(fenBefore, CHECK_DEPTH, 1),
+              )
+            : await engine().analyze(fenBefore, CHECK_DEPTH, 1);
+        if (session !== sessionReference.current) return;
+
+        after = chess.isCheckmate()
+          ? { scoreCp: null, isMate: true, mateIn: 0 }
+          : await engine().analyze(chess.fen(), CHECK_DEPTH, 1);
+        if (session !== sessionReference.current) return;
+      } catch (analysisError) {
+        if (session !== sessionReference.current) return;
+        // Take the move back so "retry" resumes on the player's turn.
+        chess.undo();
+        setFen(chess.fen());
+        setLastMove(null);
+        setError(
+          analysisError instanceof Error
+            ? analysisError.message
+            : "Stockfish 分析失敗",
+        );
+        setStatus("error");
+        return;
+      }
+
+      const bestCp = scoreToCp(before);
+      const loss = centipawnLoss(bestCp, scoreToCp(after));
+      const verdict = classifyPlayerMove(loss);
+      const stats = moveStats(explorerReference.current, move.san, playerColor);
+      const bestSan = uciToSan(fenBefore, before.bestMove);
+
+      if (verdict === "mistake") {
+        chess.undo();
+        setFen(chess.fen());
+        setLastMove(null);
+        setMistakeCount((count) => count + 1);
+        setRevealed(false);
+        setFeedback({
+          verdict,
+          san: move.san,
+          loss,
+          stats,
+          bestSan,
+          bestUci: before.bestMove,
+        });
+        bestReference.current = {
+          fen: fenBefore,
+          pending: Promise.resolve(before),
+        };
+        setStatus("your-turn");
+        return;
+      }
+
+      setHistory((items) => [
+        ...items,
+        { san: move.san, by: "player", verdict, loss, stats },
+      ]);
+      setFeedback({ verdict, san: move.san, loss, stats, bestSan });
+      setRevealed(false);
+      runTurn(session);
+    },
+    [playerColor, runTurn],
+  );
+
+  const handleDrop = (from, to) => {
+    if (status !== "your-turn") return false;
+    const chess = chessReference.current;
+    const fenBefore = chess.fen();
+    let move;
+    try {
+      move = chess.move({ from, to, promotion: "q" });
+    } catch {
+      return false;
+    }
+    if (!move) return false;
+
+    setFen(chess.fen());
+    setLastMove({ from: move.from, to: move.to });
+    setFeedback(null);
+    setStatus("checking");
+    checkMove(sessionReference.current, fenBefore, move);
+    return true;
+  };
+
+  const saveToken = () => {
+    const value = tokenDraft.trim();
+    if (!value) return;
+    writeStorage(LICHESS_TOKEN_KEY, value);
+    setToken(value);
+    setTokenDraft("");
+  };
+
+  // ── Render ────────────────────────────────────────────────────────────────
+  const header = (
+    <div className="flex items-center justify-between p-4 border-b border-border">
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => {
+            sessionReference.current += 1;
+            if (phase === "setup") onBack();
+            else setPhase("setup");
+          }}
+          className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-secondary"
+          title={phase === "setup" ? "返回" : "換開局／設定"}
+        >
+          <ArrowLeft className="w-4 h-4" />
+        </button>
+        <div>
+          <p className="text-[10px] uppercase tracking-widest text-primary font-semibold">
+            實戰開局訓練
+          </p>
+          <h2 className="text-base font-semibold text-foreground mt-0.5">
+            對手照 Lichess 真人的走法下，Stockfish 幫你把關到中局
+          </h2>
+        </div>
+      </div>
+      <button
+        onClick={onClose}
+        className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-secondary"
+      >
+        <X className="w-4 h-4" />
+      </button>
+    </div>
+  );
+
+  if (phase === "setup") {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+        <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
+          {header}
+          <div className="overflow-y-auto p-4 space-y-4">
+            {!token && (
+              <div className="rounded-xl border border-yellow-500/40 bg-yellow-500/10 p-4 space-y-2 text-sm">
+                <p className="font-semibold text-yellow-200">
+                  需要 Lichess API token
+                </p>
+                <p className="text-muted-foreground">
+                  Lichess Opening Explorer 現在只接受帶 token 的請求。到{" "}
+                  <a
+                    href="https://lichess.org/account/oauth/token/create?description=Chess+King+opening+trainer"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-primary underline"
+                  >
+                    lichess.org 建立 personal token
+                  </a>
+                  （不用勾任何權限），貼到下面。只會存在這個瀏覽器。
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="password"
+                    value={tokenDraft}
+                    onChange={(event) => setTokenDraft(event.target.value)}
+                    placeholder="lip_..."
+                    className="flex-1 bg-secondary/50 border border-border rounded-md px-3 py-2 text-sm outline-none focus:border-primary/70"
+                  />
+                  <Button size="sm" onClick={saveToken}>
+                    儲存
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <p className="text-xs font-semibold text-foreground mb-2">
+                選開局
+              </p>
+              <div className="grid sm:grid-cols-2 gap-2">
+                {TRAINER_PRESETS.map((entry) => (
+                  <button
+                    key={entry.id}
+                    onClick={() => setPresetId(entry.id)}
+                    className={`text-left rounded-xl border p-3 transition-colors ${
+                      entry.id === presetId
+                        ? "border-primary bg-primary/10"
+                        : "border-border bg-secondary/20 hover:bg-secondary/35"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-semibold text-foreground">
+                        {entry.title}
+                      </span>
+                      {entry.eco && (
+                        <span className="text-[10px] font-mono text-muted-foreground bg-secondary/60 px-1 rounded">
+                          {entry.eco}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+                      {entry.summary}
+                    </p>
+                    {entry.moves.length > 0 && (
+                      <p className="text-[11px] font-mono text-muted-foreground/80 mt-1">
+                        {entry.moves
+                          .map((san, index) =>
+                            index % 2 === 0 ? `${index / 2 + 1}.${san}` : san,
+                          )
+                          .join(" ")}
+                      </p>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid sm:grid-cols-3 gap-4">
+              <div>
+                <p className="text-xs font-semibold text-foreground mb-2">
+                  對手分數段（Lichess）
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {RATING_BANDS.map((entry) => (
+                    <button
+                      key={entry.id}
+                      onClick={() => setBandId(entry.id)}
+                      className={`text-xs rounded-full border px-2.5 py-1 ${
+                        entry.id === bandId
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-foreground mb-2">
+                  時限
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {SPEED_OPTIONS.map((entry) => (
+                    <button
+                      key={entry.id}
+                      onClick={() => setSpeedsId(entry.id)}
+                      className={`text-xs rounded-full border px-2.5 py-1 ${
+                        entry.id === speedsId
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <p className="text-xs font-semibold text-foreground mb-2">
+                  對手風格
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {Object.entries(OPPONENT_STYLES).map(([id, entry]) => (
+                    <button
+                      key={id}
+                      onClick={() => setStyleId(id)}
+                      className={`text-xs rounded-full border px-2.5 py-1 ${
+                        id === styleId
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      {entry.label}
+                    </button>
+                  ))}
+                </div>
+                <p className="text-[11px] text-muted-foreground mt-1.5">
+                  {style.description}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <Button onClick={start} disabled={!token}>
+                <Swords className="w-4 h-4 mr-1.5" />
+                開始訓練
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const squareStyles = {};
+  if (lastMove) {
+    for (const square of [lastMove.from, lastMove.to]) {
+      squareStyles[square] = { backgroundColor: "rgba(250, 204, 21, 0.35)" };
+    }
+  }
+  const arrows =
+    feedback?.verdict === "mistake" && revealed && feedback.bestUci
+      ? [
+          {
+            startSquare: feedback.bestUci.slice(0, 2),
+            endSquare: feedback.bestUci.slice(2, 4),
+            color: "#22c55e",
+          },
+        ]
+      : [];
+
+  const isPlayerTurn = status === "your-turn";
+  const humanMoves = explorer && isPlayerTurn ? explorer.moves.slice(0, 6) : [];
+
+  const statusLine = {
+    loading: "查詢 Lichess 真人走法…",
+    opponent: "對手思考中…",
+    "your-turn": feedback?.verdict === "mistake" ? "再試一次" : "輪到你",
+    checking: "Stockfish 檢查你的棋…",
+    finishing: "離開開局了，Stockfish 評估局面…",
+    done: "完成",
+    error: "出錯了",
+  }[status];
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+      <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-295 overflow-hidden flex flex-col max-h-[95vh]">
+        {header}
+        <div className="flex flex-col lg:flex-row min-h-0 overflow-y-auto">
+          <div className="shrink-0 w-full lg:w-130 p-4 bg-black/20 border-b lg:border-b-0 lg:border-r border-border">
+            <div className="rounded-xl overflow-hidden shadow-2xl">
+              <Chessboard
+                options={{
+                  id: "opening-trainer-board",
+                  position: fen,
+                  onPieceDrop: ({ sourceSquare, targetSquare }) =>
+                    handleDrop(sourceSquare, targetSquare),
+                  boardOrientation: orientation,
+                  allowDragging: isPlayerTurn,
+                  canDragPiece: ({ piece }) =>
+                    isPlayerTurn && piece?.pieceType?.[0] === playerColor[0],
+                  animationDurationInMs: 220,
+                  boardStyle: { borderRadius: "12px" },
+                  darkSquareStyle: { backgroundColor: "#4a7c59" },
+                  lightSquareStyle: { backgroundColor: "#f0d9b5" },
+                  squareStyles,
+                  showNotation: true,
+                  arrows,
+                  clearArrowsOnPositionChange: false,
+                  clearArrowsOnClick: false,
+                }}
+              />
+            </div>
+            <div className="mt-3 flex items-center justify-between text-xs text-muted-foreground">
+              <span>
+                {preset.title} · {band.label} · {style.label}
+              </span>
+              <button
+                onClick={() =>
+                  setOrientation((value) =>
+                    value === "white" ? "black" : "white",
+                  )
+                }
+                className="hover:text-foreground p-1 rounded-md hover:bg-secondary"
+                title="翻轉棋盤"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-w-0 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground truncate">
+                  {openingName || preset.title}
+                </p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  {statusLine}
+                  {explorer && status !== "done"
+                    ? ` · 資料庫 ${explorer.total.toLocaleString()} 盤`
+                    : ""}
+                  {mistakeCount > 0 ? ` · 失誤 ${mistakeCount} 次` : ""}
+                </p>
+              </div>
+              <Button size="sm" variant="ghost" onClick={start}>
+                <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                再一盤
+              </Button>
+            </div>
+
+            {status === "error" && (
+              <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300 space-y-2">
+                <p>{error}</p>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setError("");
+                    runTurn(sessionReference.current);
+                  }}
+                >
+                  重試
+                </Button>
+              </div>
+            )}
+
+            {feedback && (
+              <div
+                className={`rounded-xl border p-4 space-y-2 text-sm ${VERDICT_STYLE[feedback.verdict].chip}`}
+              >
+                <p
+                  className={`font-semibold ${VERDICT_STYLE[feedback.verdict].text}`}
+                >
+                  {feedback.verdict === "good" && `${feedback.san} 👍 好棋`}
+                  {feedback.verdict === "inaccuracy" &&
+                    `${feedback.san} 可以接受，但不精確（-${(feedback.loss / 100).toFixed(2)}）`}
+                  {feedback.verdict === "mistake" &&
+                    `${feedback.san} 會讓局面掉 ${(feedback.loss / 100).toFixed(2)} 兵，已退回，再想想`}
+                </p>
+                {feedback.stats ? (
+                  <p className="text-muted-foreground">
+                    這個分數段有 {pct(feedback.stats.share)} 的人走{" "}
+                    {feedback.san}（{feedback.stats.games.toLocaleString()}{" "}
+                    盤，得分率 {pct(feedback.stats.score)}）
+                  </p>
+                ) : (
+                  <p className="text-muted-foreground">
+                    資料庫裡幾乎沒人走 {feedback.san}。
+                  </p>
+                )}
+                {feedback.verdict === "inaccuracy" && feedback.bestSan && (
+                  <p className="text-muted-foreground">
+                    Stockfish 首選：{feedback.bestSan}
+                  </p>
+                )}
+                {feedback.verdict === "mistake" &&
+                  (revealed ? (
+                    <p className="text-muted-foreground">
+                      答案：{feedback.bestSan}（棋盤上的綠色箭頭）
+                    </p>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => setRevealed(true)}
+                    >
+                      <Eye className="w-3.5 h-3.5 mr-1.5" />
+                      顯示答案
+                    </Button>
+                  ))}
+              </div>
+            )}
+
+            {status === "done" && result && (
+              <div
+                className={`rounded-xl border p-4 space-y-2 ${RESULT_STYLE[result.verdict.level]}`}
+              >
+                <p className="text-lg font-semibold">
+                  {result.verdict.passed ? "✅" : "⚠️"} {result.verdict.label}
+                  <span className="ml-2 font-mono text-base">
+                    {formatEval(result.playerCp)}
+                  </span>
+                </p>
+                <p className="text-sm opacity-90">
+                  {result.reason}。
+                  {mistakeCount === 0
+                    ? "整條線沒有失誤。"
+                    : `途中失誤 ${mistakeCount} 次（已退回重下）。`}
+                </p>
+                <div className="flex gap-2 pt-1">
+                  <Button size="sm" onClick={start}>
+                    <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                    再一盤（對手會走別的）
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setPhase("setup")}
+                  >
+                    換開局
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {isPlayerTurn && explorer && (
+              <div className="rounded-xl border border-border bg-secondary/20 p-4 space-y-2">
+                <button
+                  onClick={() => setShowHumans((value) => !value)}
+                  className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground hover:text-foreground"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  {showHumans ? "隱藏" : "偷看"}這個分數段的人怎麼走
+                </button>
+                {showHumans && (
+                  <div className="space-y-1">
+                    {humanMoves.map((move) => {
+                      const stats = moveStats(explorer, move.san, playerColor);
+                      return (
+                        <div
+                          key={move.uci}
+                          className="flex items-center gap-2 text-xs"
+                        >
+                          <span className="w-12 font-mono text-foreground">
+                            {move.san}
+                          </span>
+                          <div className="flex-1 h-1.5 bg-border rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-primary/70"
+                              style={{ width: pct(stats.share) }}
+                            />
+                          </div>
+                          <span className="w-10 text-right text-muted-foreground">
+                            {pct(stats.share)}
+                          </span>
+                          <span className="w-20 text-right text-muted-foreground">
+                            得分 {pct(stats.score)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="rounded-xl border border-border bg-secondary/20 p-4 space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+                棋譜
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {history.map((entry, index) => {
+                  const label = `${index % 2 === 0 ? `${index / 2 + 1}.` : ""}${entry.san}`;
+                  const className =
+                    entry.by === "player"
+                      ? `${VERDICT_STYLE[entry.verdict].chip} ${VERDICT_STYLE[entry.verdict].text}`
+                      : entry.by === "opponent"
+                        ? "border-border bg-background/40 text-foreground"
+                        : "border-border/40 text-muted-foreground";
+                  const title =
+                    entry.by === "opponent"
+                      ? `對手：${pct(entry.share)} 的真人這樣走（${entry.games} 盤）`
+                      : entry.by === "player"
+                        ? `你：損失 ${(entry.loss / 100).toFixed(2)}`
+                        : "起始棋步";
+                  return (
+                    <span
+                      key={`${index}-${entry.san}`}
+                      title={title}
+                      className={`text-xs px-2 py-1 rounded font-mono border ${className}`}
+                    >
+                      {label}
+                      {entry.by === "opponent" && (
+                        <span className="ml-1 text-[10px] text-muted-foreground">
+                          {pct(entry.share)}
+                        </span>
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                對手的棋旁邊是真人走這步的比例；你的棋顏色代表 Stockfish
+                評價（綠＝好、黃＝不精確）。
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

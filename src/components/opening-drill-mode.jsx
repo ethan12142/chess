@@ -1,8 +1,9 @@
 import { Chess } from "chess.js";
-import { ArrowLeftRight, BookOpen, RefreshCw, X } from "lucide-react";
+import { ArrowLeftRight, BookOpen, RefreshCw, Swords, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Chessboard } from "react-chessboard";
 
+import OpeningTrainerMode from "@/components/opening-trainer-mode";
 import { Button } from "@/components/ui/button";
 import {
   loadTutorialByFile,
@@ -66,6 +67,7 @@ export default function OpeningDrillMode({ onClose }) {
   const wrongMoveTimeoutReference = useRef(null);
 
   const [phase, setPhase] = useState("select");
+  const [trainerOpen, setTrainerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [catalog, setCatalog] = useState([]);
   const [catalogState, setCatalogState] = useState("loading");
@@ -295,6 +297,15 @@ export default function OpeningDrillMode({ onClose }) {
           ? `${sideLabel(tutorial?.side)}'s opponent demonstrates ${currentStep?.san}.`
           : currentStep?.instruction || "Follow the lesson step by step.";
 
+  if (trainerOpen) {
+    return (
+      <OpeningTrainerMode
+        onClose={onClose}
+        onBack={() => setTrainerOpen(false)}
+      />
+    );
+  }
+
   if (phase === "select") {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200">
@@ -318,6 +329,19 @@ export default function OpeningDrillMode({ onClose }) {
 
           <div className="grid md:grid-cols-[280px_1fr] min-h-0 flex-1">
             <div className="border-r border-border p-4 bg-black/10 space-y-4">
+              <button
+                onClick={() => setTrainerOpen(true)}
+                className="w-full text-left rounded-xl border border-primary/40 bg-primary/10 hover:bg-primary/15 transition-colors p-3 space-y-1"
+              >
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-primary">
+                  <Swords className="w-3.5 h-3.5" />
+                  實戰開局訓練
+                </p>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  對手照 Lichess 真人的走法下，Stockfish
+                  檢查你每一步，練到穩穩進中局。
+                </p>
+              </button>
               <div className="rounded-xl border border-border bg-secondary/20 p-3 space-y-2">
                 <p className="text-xs font-semibold text-foreground">
                   How this works

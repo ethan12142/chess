@@ -1,0 +1,384 @@
+// ── Opening trainer: human-like opponents from the Lichess Opening Explorer ──
+//
+// The opponent's moves are sampled from what real players at a chosen rating
+// band actually play (explorer.lichess.ovh), weighted by how often each move
+// was played. Stockfish judges the player's moves and the position reached
+// when the game leaves "book" (too few games left in the database).
+//
+// The explorer answers 401 without a Lichess personal API token (no scopes
+// needed); CORS allows the Authorization header, so the browser can call it
+// directly.
+
+const EXPLORER_URL = "https://explorer.lichess.ovh/lichess";
+
+/** Rating buckets the explorer accepts. */
+export const EXPLORER_RATINGS = [
+  0, 1000, 1200, 1400, 1600, 1800, 2000, 2200, 2500,
+];
+
+/** Rating bands offered in the setup screen (each is a list of buckets). */
+export const RATING_BANDS = [
+  { id: "1200-1600", label: "1200–1600", ratings: [1200, 1400] },
+  { id: "1400-1800", label: "1400–1800", ratings: [1400, 1600] },
+  { id: "1600-2000", label: "1600–2000", ratings: [1600, 1800] },
+  { id: "1800-2200", label: "1800–2200", ratings: [1800, 2000] },
+  { id: "2000+", label: "2000+", ratings: [2000, 2200, 2500] },
+];
+
+/**
+ * How the opponent samples moves. `exponent` is applied to each move's game
+ * count: 1 follows real frequencies, < 1 flattens them so sidelines and
+ * offbeat tries come up more often. Moves under `minShare` of the games are
+ * never picked (they are mostly noise).
+ */
+export const OPPONENT_STYLES = {
+  mainline: {
+    label: "主流",
+    description: "照真人實際的出現比例走，先練最常遇到的變化。",
+    exponent: 1,
+    minShare: 0.02,
+  },
+  explore: {
+    label: "冷門／支線",
+    description: "把機率攤平，支線、騙招、奇怪的嘗試會更常出現。",
+    exponent: 0.4,
+    minShare: 0.01,
+  },
+};
+
+/** Book ends when the position has fewer games than this. */
+export const MIN_BOOK_GAMES = 30;
+/** Hard stop: 15 full moves is well into the middlegame. */
+export const MAX_TRAINING_PLY = 30;
+
+/** Player move verdicts by centipawn loss against Stockfish's best move. */
+export const MOVE_THRESHOLDS = { good: 35, inaccuracy: 90 };
+
+/** Final position verdicts (eval from the player's side, in centipawns). */
+export const RESULT_THRESHOLDS = { advantage: 60, solid: -30, worse: -120 };
+
+/**
+ * Starting points. `moves` are played automatically before training starts;
+ * the player then plays `side`.
+ */
+export const TRAINER_PRESETS = [
+  {
+    id: "qg-white",
+    title: "後翼棄兵（執白）",
+    eco: "D06",
+    side: "white",
+    moves: ["d4", "d5", "c4"],
+    summary: "對手會用 QGD、QGA、斯拉夫、Albin 反棄兵等真人常見應法回應。",
+  },
+  {
+    id: "qg-black",
+    title: "應對後翼棄兵（執黑）",
+    eco: "D06",
+    side: "black",
+    moves: ["d4", "d5", "c4"],
+    summary: "你選擇怎麼應付 2.c4，對手照真人的白方走法繼續。",
+  },
+  {
+    id: "london-white",
+    title: "倫敦系統（執白）",
+    eco: "D02",
+    side: "white",
+    moves: ["d4"],
+    summary: "從 1.d4 開始，自己把倫敦架好，面對各種黑方設置。",
+  },
+  {
+    id: "italian-white",
+    title: "義大利開局（執白）",
+    eco: "C50",
+    side: "white",
+    moves: ["e4", "e5", "Nf3", "Nc6", "Bc4"],
+    summary: "雙馬防禦、Giuoco Piano、還有各種 Fried Liver 相關的陷阱。",
+  },
+  {
+    id: "ruy-white",
+    title: "西班牙開局（執白）",
+    eco: "C60",
+    side: "white",
+    moves: ["e4", "e5", "Nf3", "Nc6", "Bb5"],
+    summary: "柏林、Morphy 防禦、Schliemann 等黑方選擇。",
+  },
+  {
+    id: "sicilian-black",
+    title: "西西里防禦（執黑）",
+    eco: "B20",
+    side: "black",
+    moves: ["e4", "c5"],
+    summary: "面對開放西西里、Alapin、Smith-Morra 棄兵、大中心等。",
+  },
+  {
+    id: "caro-black",
+    title: "卡羅康防禦（執黑）",
+    eco: "B10",
+    side: "black",
+    moves: ["e4", "c6"],
+    summary: "推進變化、交換變化、Panov 攻擊、兩馬變化。",
+  },
+  {
+    id: "french-black",
+    title: "法蘭西防禦（執黑）",
+    eco: "C00",
+    side: "black",
+    moves: ["e4", "e6"],
+    summary: "推進、Winawer／古典、Tarrasch、交換變化。",
+  },
+  {
+    id: "free-white",
+    title: "自由練習（執白）",
+    eco: "",
+    side: "white",
+    moves: [],
+    summary: "從初始局面開始，練你自己的白方棋譜。",
+  },
+  {
+    id: "free-black",
+    title: "自由練習（執黑）",
+    eco: "",
+    side: "black",
+    moves: [],
+    summary: "從初始局面開始，練你自己的黑方棋譜。",
+  },
+];
+
+// ── Explorer client ──────────────────────────────────────────────────────────
+
+/**
+ * Explorer query string for a position.
+ * @param {string} fen
+ * @param {{ratings: number[], speeds: string[]}} options
+ */
+export const explorerQuery = (fen, { ratings, speeds }) => {
+  const parameters = new globalThis.URLSearchParams({
+    variant: "standard",
+    fen,
+    ratings: ratings.join(","),
+    speeds: speeds.join(","),
+    moves: "15",
+    topGames: "0",
+    recentGames: "0",
+  });
+  return parameters.toString();
+};
+
+/**
+ * Keep only what the trainer uses from an explorer response.
+ * @param {object} data raw explorer JSON
+ */
+export const normalizeExplorer = (data) => {
+  const moves = (Array.isArray(data?.moves) ? data.moves : []).map((move) => {
+    const games = (move.white ?? 0) + (move.draws ?? 0) + (move.black ?? 0);
+    return {
+      uci: String(move.uci ?? ""),
+      san: String(move.san ?? ""),
+      white: move.white ?? 0,
+      draws: move.draws ?? 0,
+      black: move.black ?? 0,
+      games,
+      averageRating: move.averageRating ?? null,
+    };
+  });
+  const total = (data?.white ?? 0) + (data?.draws ?? 0) + (data?.black ?? 0);
+  return {
+    total,
+    moves: moves.filter((move) => move.uci && move.games > 0),
+    opening: data?.opening
+      ? { eco: data.opening.eco ?? "", name: data.opening.name ?? "" }
+      : null,
+  };
+};
+
+// In-memory cache, backed by localStorage so repeated drills of the same
+// opening don't hit the explorer's rate limit. Each entry is small (~1 KB).
+const CACHE_PREFIX = "opening-explorer:";
+const CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const memoryCache = new Map();
+
+const readCache = (key) => {
+  if (memoryCache.has(key)) return memoryCache.get(key);
+  try {
+    const raw = globalThis.localStorage?.getItem(CACHE_PREFIX + key);
+    if (!raw) return null;
+    const entry = JSON.parse(raw);
+    if (!entry || Date.now() - entry.at > CACHE_TTL_MS) return null;
+    memoryCache.set(key, entry.data);
+    return entry.data;
+  } catch {
+    return null;
+  }
+};
+
+const writeCache = (key, data) => {
+  memoryCache.set(key, data);
+  try {
+    globalThis.localStorage?.setItem(
+      CACHE_PREFIX + key,
+      JSON.stringify({ at: Date.now(), data }),
+    );
+  } catch {
+    // Storage full or unavailable: the memory cache still helps.
+  }
+};
+
+/**
+ * Explorer data for a position, cached.
+ * @param {string} fen
+ * @param {{ratings: number[], speeds: string[], token: string, fetchImpl?: typeof fetch}} options
+ */
+export const fetchExplorer = async (
+  fen,
+  { ratings, speeds, token, fetchImpl = globalThis.fetch },
+) => {
+  // Move counters don't change the explorer's answer; drop them from the key.
+  const positionKey = fen.split(" ").slice(0, 4).join(" ");
+  const query = explorerQuery(positionKey, { ratings, speeds });
+  const cached = readCache(query);
+  if (cached) return cached;
+
+  const response = await fetchImpl(`${EXPLORER_URL}?${query}`, {
+    headers: token ? { Authorization: `Bearer ${token.trim()}` } : {},
+  });
+  if (response.status === 401) {
+    throw new Error(
+      "Lichess Opening Explorer 需要 API token，請確認 token 是否正確。",
+    );
+  }
+  if (response.status === 429) {
+    throw new Error("Lichess 請求太頻繁，請等一分鐘再試。");
+  }
+  if (!response.ok) {
+    throw new Error(`Lichess Explorer 錯誤（${response.status}）`);
+  }
+  const data = normalizeExplorer(await response.json());
+  writeCache(query, data);
+  return data;
+};
+
+// ── Opponent move choice ─────────────────────────────────────────────────────
+
+/**
+ * Pick a move weighted by games^exponent, ignoring rare moves.
+ * @param {{total: number, moves: {games: number}[]}} explorer
+ * @param {{exponent: number, minShare: number}} style
+ * @param {() => number} [random] returns [0, 1)
+ * @returns {object|null} the chosen explorer move
+ */
+export const pickOpponentMove = (explorer, style, random = Math.random) => {
+  const total =
+    explorer.total || explorer.moves.reduce((sum, move) => sum + move.games, 0);
+  if (!total) return null;
+
+  const candidates = explorer.moves.filter(
+    (move) => move.games / total >= style.minShare,
+  );
+  if (candidates.length === 0) return null;
+
+  const weights = candidates.map((move) => move.games ** style.exponent);
+  const sum = weights.reduce((a, b) => a + b, 0);
+  let roll = random() * sum;
+  for (const [index, candidate] of candidates.entries()) {
+    roll -= weights[index];
+    if (roll < 0) return candidate;
+  }
+  return candidates.at(-1);
+};
+
+/**
+ * Whether training should stop at this position.
+ * @param {{total: number}|null} explorer
+ * @param {number} ply half-moves played so far
+ */
+export const isOutOfBook = (explorer, ply) =>
+  ply >= MAX_TRAINING_PLY || !explorer || explorer.total < MIN_BOOK_GAMES;
+
+/** SAN without check/annotation marks, for comparing moves. */
+export const stripSan = (san) => String(san ?? "").replace(/[+#?!]+$/g, "");
+
+// ── Scoring ──────────────────────────────────────────────────────────────────
+
+/**
+ * One centipawn number for a Stockfish result (side to move's view), with
+ * mates mapped far beyond any material score.
+ * @param {{scoreCp: number|null, isMate: boolean, mateIn: number|null}} analysis
+ */
+export const scoreToCp = (analysis) => {
+  if (!analysis) return 0;
+  if (analysis.isMate && analysis.mateIn !== null) {
+    if (analysis.mateIn === 0) return -10_000;
+    return Math.sign(analysis.mateIn) * (10_000 - Math.abs(analysis.mateIn));
+  }
+  return analysis.scoreCp ?? 0;
+};
+
+/**
+ * Centipawns the mover gave up versus the best move.
+ * @param {number} bestCp eval before the move, mover's view
+ * @param {number} afterCp eval after the move, opponent's (side to move) view
+ */
+export const centipawnLoss = (bestCp, afterCp) =>
+  Math.max(0, bestCp - -afterCp);
+
+/**
+ * @param {number} cpLoss
+ * @returns {"good"|"inaccuracy"|"mistake"}
+ */
+export const classifyPlayerMove = (cpLoss) => {
+  if (cpLoss <= MOVE_THRESHOLDS.good) return "good";
+  if (cpLoss <= MOVE_THRESHOLDS.inaccuracy) return "inaccuracy";
+  return "mistake";
+};
+
+/**
+ * Verdict for the position where book ended.
+ * @param {number} playerCp eval from the player's side
+ */
+export const resultVerdict = (playerCp) => {
+  if (playerCp >= RESULT_THRESHOLDS.advantage) {
+    return { level: "advantage", passed: true, label: "取得優勢進入中局" };
+  }
+  if (playerCp >= RESULT_THRESHOLDS.solid) {
+    return { level: "solid", passed: true, label: "穩穩進入中局" };
+  }
+  if (playerCp >= RESULT_THRESHOLDS.worse) {
+    return { level: "worse", passed: false, label: "略差進入中局" };
+  }
+  return { level: "lost", passed: false, label: "開局失利" };
+};
+
+/**
+ * Human-readable eval from the player's side, e.g. "+0.35" or "#3".
+ * @param {number} playerCp
+ */
+export const formatEval = (playerCp) => {
+  if (Math.abs(playerCp) >= 9000) {
+    const mateIn = 10_000 - Math.abs(playerCp);
+    return `${playerCp > 0 ? "" : "-"}#${mateIn}`;
+  }
+  const pawns = playerCp / 100;
+  return `${pawns >= 0 ? "+" : ""}${pawns.toFixed(2)}`;
+};
+
+/**
+ * Share and score of a move among the explorer's games, from the mover's side.
+ * Matched by SAN: the explorer writes castling in UCI as king-takes-rook
+ * (e1h1), which chess.js doesn't.
+ * @param {{total: number, moves: object[]}|null} explorer position before the move
+ * @param {string} san
+ * @param {"white"|"black"} moverColor
+ */
+export const moveStats = (explorer, san, moverColor) => {
+  const key = stripSan(san);
+  const move = explorer?.moves.find(
+    (candidate) => stripSan(candidate.san) === key,
+  );
+  if (!move || !explorer.total) return null;
+  const wins = moverColor === "white" ? move.white : move.black;
+  return {
+    games: move.games,
+    share: move.games / explorer.total,
+    score: (wins + move.draws / 2) / move.games,
+  };
+};
