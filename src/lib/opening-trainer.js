@@ -163,6 +163,23 @@ export const TRAINER_PRESETS = [
     summary: "推進、Winawer／古典、Tarrasch、交換變化。",
   },
   {
+    id: "dutch-black",
+    title: "荷蘭防禦（執黑）",
+    eco: "A80",
+    side: "black",
+    moves: ["d4", "f5"],
+    summary:
+      "Staunton 棄兵（2.e4）、2.Bg5、2.Nc3，以及 c4＋g3 主線；你可以自選石牆、列寧格勒或古典架構。",
+  },
+  {
+    id: "benoni-black",
+    title: "現代別諾尼（執黑）",
+    eco: "A60",
+    side: "black",
+    moves: ["d4", "Nf6", "c4", "c5", "d5", "e6"],
+    summary: "四兵攻擊、Taimanov（f4＋Bb5+）、菲安切托、古典（Nf3＋h3）變化。",
+  },
+  {
     id: "free-white",
     title: "自由練習（執白）",
     eco: "",
