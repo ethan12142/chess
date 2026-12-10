@@ -247,15 +247,60 @@ const readCache = (key) => {
   }
 };
 
+const MAX_CACHE_ENTRIES = 1500;
+
+/**
+ * Drop expired explorer entries, then the oldest ones beyond `keep`, so the
+ * cache can't crowd out the app's other localStorage data.
+ * @param {Storage} storage
+ * @param {number} keep
+ * @param {number} [now]
+ */
+export const pruneExplorerCache = (storage, keep, now = Date.now()) => {
+  const entries = [];
+  for (let index = 0; index < storage.length; index += 1) {
+    const key = storage.key(index);
+    if (!key?.startsWith(CACHE_PREFIX)) continue;
+    let at = 0;
+    try {
+      at = JSON.parse(storage.getItem(key))?.at ?? 0;
+    } catch {
+      at = 0;
+    }
+    entries.push({ key, at });
+  }
+  const stale = entries.filter((entry) => now - entry.at > CACHE_TTL_MS);
+  const fresh = entries
+    .filter((entry) => now - entry.at <= CACHE_TTL_MS)
+    .toSorted((a, b) => b.at - a.at);
+  for (const entry of [...stale, ...fresh.slice(keep)]) {
+    storage.removeItem(entry.key);
+  }
+};
+
+// Count of writes since the last prune; pruning scans all of localStorage.
+let writesSincePrune = Infinity;
+
 const writeCache = (key, data) => {
   memoryCache.set(key, data);
+  const storage = globalThis.localStorage;
+  if (!storage) return;
+  const value = JSON.stringify({ at: Date.now(), data });
   try {
-    globalThis.localStorage?.setItem(
-      CACHE_PREFIX + key,
-      JSON.stringify({ at: Date.now(), data }),
-    );
+    if (writesSincePrune >= 100) {
+      pruneExplorerCache(storage, MAX_CACHE_ENTRIES);
+      writesSincePrune = 0;
+    }
+    writesSincePrune += 1;
+    storage.setItem(CACHE_PREFIX + key, value);
   } catch {
-    // Storage full or unavailable: the memory cache still helps.
+    // Storage full: make room by halving the cache, then try once more.
+    try {
+      pruneExplorerCache(storage, Math.floor(MAX_CACHE_ENTRIES / 2));
+      storage.setItem(CACHE_PREFIX + key, value);
+    } catch {
+      // Still no room or unavailable: the memory cache still helps.
+    }
   }
 };
 

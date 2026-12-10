@@ -6,6 +6,7 @@ import {
   classifyPlayerMove,
   explorerQuery,
   fetchExplorer,
+  pruneExplorerCache,
   formatEval,
   isOutOfBook,
   MAX_TRAINING_PLY,
@@ -259,5 +260,40 @@ describe("trap mode", () => {
 
   it("gives every rating band an engine strength", () => {
     for (const band of RATING_BANDS) expect(band.engineElo).toBeGreaterThan(0);
+  });
+});
+
+const fakeStorage = (entries) => {
+  const map = new Map(Object.entries(entries));
+  return {
+    get length() {
+      return map.size;
+    },
+    key: (index) => [...map.keys()][index] ?? null,
+    getItem: (key) => map.get(key) ?? null,
+    removeItem: (key) => map.delete(key),
+    keys: () => [...map.keys()].toSorted(),
+  };
+};
+
+describe("pruneExplorerCache", () => {
+  it("drops expired entries and the oldest beyond the limit, nothing else", () => {
+    const day = 24 * 60 * 60 * 1000;
+    const now = 100 * day;
+    const entry = (age) => JSON.stringify({ at: now - age * day, data: {} });
+    const storage = fakeStorage({
+      "opening-explorer:a": entry(1),
+      "opening-explorer:b": entry(2),
+      "opening-explorer:c": entry(3),
+      "opening-explorer:old": entry(40),
+      "opening-explorer:broken": "{",
+      "other-setting": "keep me",
+    });
+    pruneExplorerCache(storage, 2, now);
+    expect(storage.keys()).toEqual([
+      "opening-explorer:a",
+      "opening-explorer:b",
+      "other-setting",
+    ]);
   });
 });

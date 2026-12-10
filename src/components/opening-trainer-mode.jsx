@@ -31,8 +31,8 @@ import { pvToSan } from "@/lib/chess-helpers";
 import { LICHESS_TOKEN_KEY } from "@/lib/lichess-api";
 import { explainOpeningPlan, hintOpeningMove } from "@/lib/opening-plan-ai";
 import {
-  branchLabel,
   cardAt,
+  cardBranch,
   daysUntilDue,
   dueCards,
   loadPresetProgress,
@@ -135,18 +135,30 @@ const pct = (value) => `${Math.round(value * 100)}%`;
 /** Play/stop button that reads the AI coach's text aloud. */
 const SpeakToggle = ({ text }) => {
   const [playing, setPlaying] = useState(false);
-  useEffect(() => () => stopSpeaking(), []);
+  const playingReference = useRef(false);
+  // Unmounting stops only speech this toggle started.
+  useEffect(
+    () => () => {
+      if (playingReference.current) stopSpeaking();
+    },
+    [],
+  );
   if (!isSpeechSupported() || !text) return null;
   const toggle = () => {
     if (playing) {
       stopSpeaking();
+      playingReference.current = false;
       setPlaying(false);
       return;
     }
+    playingReference.current = true;
     setPlaying(true);
     speak(speakableText(text), {
       interrupt: true,
-      onEnd: () => setPlaying(false),
+      onEnd: () => {
+        playingReference.current = false;
+        setPlaying(false);
+      },
     });
   };
   return (
@@ -211,6 +223,7 @@ export default function OpeningTrainerMode({
   const [styleId, setStyleId] = useState(saved.styleId ?? "mainline");
   const [token, setToken] = useState(() => readStorage(LICHESS_TOKEN_KEY));
   const [tokenDraft, setTokenDraft] = useState("");
+  const [editingToken, setEditingToken] = useState(false);
   const [profileId] = useState(() => loadActiveProfileId(loadProfiles()));
   const [progress, setProgress] = useState(() =>
     loadPresetProgress(profileId, saved.presetId ?? "qg-white"),
@@ -236,6 +249,8 @@ export default function OpeningTrainerMode({
   const missedReference = useRef(new Set());
   const missCountReference = useRef(0);
   const reviewReference = useRef(false);
+  // Bumped per plan request and per new result, so a late reply is dropped.
+  const planRequestReference = useRef(0);
 
   const [fen, setFen] = useState(() => new Chess().fen());
   const [orientation, setOrientation] = useState("white");
@@ -266,13 +281,27 @@ export default function OpeningTrainerMode({
 
   const updateProgress = useCallback(
     (change) => {
-      const next = change(progressReference.current);
+      // Start from storage: cloud sync may have brought in another device's
+      // cards since this screen loaded them.
+      const next = change(loadPresetProgress(profileId, presetId));
       progressReference.current = next;
       setProgress(next);
       savePresetProgress(profileId, presetId, next);
     },
     [presetId, profileId],
   );
+
+  const reloadProgress = useCallback(() => {
+    const next = loadPresetProgress(profileId, presetId);
+    progressReference.current = next;
+    setProgress(next);
+  }, [presetId, profileId]);
+
+  const backToSetup = () => {
+    sessionReference.current += 1;
+    reloadProgress();
+    setPhase("setup");
+  };
 
   const selectPreset = (id) => {
     setPresetId(id);
@@ -376,8 +405,8 @@ export default function OpeningTrainerMode({
       updateProgress((current) =>
         recordSession(current, {
           at: Date.now(),
-          branch: branchLabel(
-            chess.history(),
+          branch: cardBranch(
+            { line: chess.history() },
             preset.moves.length,
             playerColor,
           ),
@@ -390,11 +419,13 @@ export default function OpeningTrainerMode({
       setResult({
         playerCp,
         reason,
+        gameOver: chess.isGameOver(),
         verdict,
         fen: chess.fen(),
         line: chess.history(),
         bestLineSan,
       });
+      planRequestReference.current += 1;
       setPlan({ state: "idle", text: "", error: "" });
       setStatus("done");
     },
@@ -433,7 +464,12 @@ export default function OpeningTrainerMode({
       }
 
       const ply = chess.history().length;
-      if (isOutOfBook(data, ply)) {
+      // A mistake card's own position is always played, even if this band
+      // and speed have few games there.
+      const atCard =
+        chess.turn() === playerColor[0] &&
+        cardAt(progressReference.current, chess.fen()) !== null;
+      if (!atCard && isOutOfBook(data, ply)) {
         finish(
           session,
           ply >= MAX_TRAINING_PLY
@@ -557,6 +593,9 @@ export default function OpeningTrainerMode({
       );
       sessionReference.current += 1;
       const session = sessionReference.current;
+      planRequestReference.current += 1;
+      setPlan({ state: "idle", text: "", error: "" });
+      reloadProgress();
 
       // A card review jumps straight to the card's position; a normal game
       // may steer the opponent toward a due card.
@@ -595,7 +634,16 @@ export default function OpeningTrainerMode({
       setPhase("train");
       runTurn(session);
     },
-    [bandId, playerColor, preset, presetId, runTurn, speedsId, styleId],
+    [
+      bandId,
+      playerColor,
+      preset,
+      presetId,
+      reloadProgress,
+      runTurn,
+      speedsId,
+      styleId,
+    ],
   );
 
   // ── Player move: Stockfish judges it, mistakes are taken back ─────────────
@@ -745,6 +793,13 @@ export default function OpeningTrainerMode({
   const undo = () => {
     const index = history.findLastIndex((item) => item.by === "player");
     if (index === -1) return;
+    // The game will be finished again; don't count it twice.
+    if (status === "done") {
+      updateProgress((current) => ({
+        ...current,
+        sessions: current.sessions.slice(0, -1),
+      }));
+    }
     sessionReference.current += 1;
     const session = sessionReference.current;
     const chess = chessReference.current;
@@ -811,6 +866,11 @@ export default function OpeningTrainerMode({
   const askPlan = async () => {
     if (!result) return;
     const settings = aiSettings();
+    planRequestReference.current += 1;
+    const request = planRequestReference.current;
+    const setPlanIfCurrent = (next) => {
+      if (request === planRequestReference.current) setPlan(next);
+    };
     setPlan({ state: "loading", text: "", error: "" });
     try {
       const features = buildPositionFeatures(result.fen).cards ?? [];
@@ -827,9 +887,9 @@ export default function OpeningTrainerMode({
           elo: getElo(),
         },
       });
-      setPlan({ state: "ready", text, error: "" });
+      setPlanIfCurrent({ state: "ready", text, error: "" });
     } catch (planError) {
-      setPlan({
+      setPlanIfCurrent({
         state: "error",
         text: "",
         error:
@@ -864,6 +924,7 @@ export default function OpeningTrainerMode({
     writeStorage(LICHESS_TOKEN_KEY, value);
     setToken(value);
     setTokenDraft("");
+    setEditingToken(false);
   };
 
   // ── Render ────────────────────────────────────────────────────────────────
@@ -874,7 +935,7 @@ export default function OpeningTrainerMode({
           onClick={() => {
             sessionReference.current += 1;
             if (phase === "setup") onBack();
-            else setPhase("setup");
+            else backToSetup();
           }}
           className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-secondary"
           title={phase === "setup" ? "返回" : "換開局／設定"}
@@ -905,7 +966,19 @@ export default function OpeningTrainerMode({
         <div className="bg-card border border-border rounded-2xl shadow-2xl w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
           {header}
           <div className="overflow-y-auto p-4 space-y-4">
-            {!token && (
+            {token && !editingToken && (
+              <p className="text-xs text-muted-foreground">
+                Lichess token 已設定 ·{" "}
+                <button
+                  type="button"
+                  onClick={() => setEditingToken(true)}
+                  className="text-primary underline"
+                >
+                  更換 token
+                </button>
+              </p>
+            )}
+            {(!token || editingToken) && (
               <div className="rounded-xl border border-yellow-500/40 bg-yellow-500/10 p-4 space-y-2 text-sm">
                 <p className="font-semibold text-yellow-200">
                   需要 Lichess API token
@@ -1213,16 +1286,30 @@ export default function OpeningTrainerMode({
             {status === "error" && (
               <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300 space-y-2">
                 <p>{error}</p>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setError("");
-                    runTurn(sessionReference.current);
-                  }}
-                >
-                  重試
-                </Button>
+                <div className="flex gap-1">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setError("");
+                      runTurn(sessionReference.current);
+                    }}
+                  >
+                    重試
+                  </Button>
+                  {/token/i.test(error) && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => {
+                        setEditingToken(true);
+                        backToSetup();
+                      }}
+                    >
+                      更換 token
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -1396,16 +1483,12 @@ export default function OpeningTrainerMode({
                       下一題錯題（{dueCards(progress).length}）
                     </Button>
                   )}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => setPhase("setup")}
-                  >
+                  <Button size="sm" variant="ghost" onClick={backToSetup}>
                     換開局
                   </Button>
                 </div>
                 <div className="flex gap-2 flex-wrap pt-2 border-t border-white/10">
-                  {onContinueInCoachedPlay && (
+                  {onContinueInCoachedPlay && !result.gameOver && (
                     <Button
                       size="sm"
                       variant="ghost"

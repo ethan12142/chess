@@ -1252,6 +1252,11 @@ const App = () => {
       setSparringOpponent("engine");
       setOpponent("engine");
       setDifficulty(`elo-${elo}`);
+      // The opening already ended in mate or a draw: nothing left to play.
+      if (g.isGameOver()) {
+        sparring.markOver();
+        return;
+      }
       if (g.turn() === color[0]) {
         sparring.startTurn(g.fen(), g.history().at(-1) ?? null);
         return;
