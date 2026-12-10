@@ -22,12 +22,16 @@ const formatSummarySourceMessages = (messages) =>
 
 /**
  * Send a chat message to OpenAI and return the assistant's response text.
+ * `systemPrompt` replaces the default teacher prompt (for callers whose own
+ * prompt sets the rules); `maxTokens` caps the reply.
  */
 export const sendChatMessage = async ({
   messages,
   fen,
   apiKey,
   model = "gpt-4o-mini",
+  systemPrompt = SYSTEM_PROMPT,
+  maxTokens = 500,
 }) => {
   if (!apiKey) {
     throw new Error("Please set your API key in Settings first.");
@@ -35,7 +39,7 @@ export const sendChatMessage = async ({
 
   const systemMessage = {
     role: "system",
-    content: `${SYSTEM_PROMPT}\n- ${languageInstruction()}\n\nCurrent board position (FEN): ${fen}`,
+    content: `${systemPrompt}\n- ${languageInstruction()}\n\nCurrent board position (FEN): ${fen}`,
   };
 
   const response = await fetch("https://api.openai.com/v1/chat/completions", {
@@ -48,7 +52,7 @@ export const sendChatMessage = async ({
       model,
       messages: [systemMessage, ...messages],
       temperature: 0.7,
-      max_tokens: 500,
+      max_tokens: maxTokens,
     }),
   });
 

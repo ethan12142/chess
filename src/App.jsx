@@ -12,6 +12,7 @@ import GameReportDialog from "@/components/game-report-dialog";
 import MoveHistorySidebar from "@/components/move-history-sidebar";
 import OpeningDrillMode from "@/components/opening-drill-mode";
 import OpeningStatsPanel from "@/components/opening-stats-panel";
+import OpeningTrainerMode from "@/components/opening-trainer-mode";
 import PositionInsightsPanel from "@/components/position-insights-panel";
 import PositionSetupDialog from "@/components/position-setup-dialog";
 import ProfileManagerDialog from "@/components/profile-manager-dialog";
@@ -133,6 +134,9 @@ const App = () => {
   // Who plays the other side in coached play: Stockfish, or the student
   // themself (both sides by hand, coaching only their own side).
   const [sparringOpponent, setSparringOpponent] = useState("engine");
+  // Opponent settings to restore after coached play started from the
+  // opening trainer (which sets its own Stockfish strength).
+  const restoreAfterTrainerReference = useRef(null);
   useEffect(() => {
     sparringReference.current = sparringOn;
   }, [sparringOn]);
@@ -268,6 +272,7 @@ const App = () => {
   // ── Training modes ───────────────────────────────────────────────────────
   const [puzzleOpen, setPuzzleOpen] = useState(false);
   const [openingDrillOpen, setOpeningDrillOpen] = useState(false);
+  const [openingTrainerOpen, setOpeningTrainerOpen] = useState(false);
   const [endgameOpen, setEndgameOpen] = useState(false);
   const [openingStatsOpen, setOpeningStatsOpen] = useState(false);
 
@@ -1235,6 +1240,54 @@ const App = () => {
     [handleLoadPosition, prepareSparringOpponent, sparring],
   );
 
+  // Play on into the middlegame from an opening-trainer line: coached play
+  // against Stockfish at the trainer's opponent strength.
+  const handleSparFromOpening = useCallback(
+    ({ line, playerColor: color, elo }) => {
+      setOpeningTrainerOpen(false);
+      const g = new Chess();
+      for (const san of line) g.move(san);
+      setPlayerColor(color);
+      playerColorReference.current = color;
+      setBoardOrientation(color);
+      handleLoadPosition({ game: g, keepOpponent: true });
+      // The trainer's strength is for this game only: put the user's own
+      // settings back when coached play ends.
+      restoreAfterTrainerReference.current ??= {
+        difficulty,
+        sparringOpponent,
+      };
+      prepareSparringOpponent();
+      setSparringOpponent("engine");
+      setOpponent("engine");
+      setDifficulty(`elo-${elo}`);
+      // The opening already ended in mate or a draw: nothing left to play.
+      if (g.isGameOver()) {
+        sparring.markOver();
+        return;
+      }
+      if (g.turn() === color[0]) {
+        sparring.startTurn(g.fen(), g.history().at(-1) ?? null);
+        return;
+      }
+      sparring.awaitOpponent();
+      const replay = new Chess();
+      const history = g.history({ verbose: true }).map((m) => {
+        replay.move(m);
+        return { san: m.san, fen: replay.fen(), from: m.from, to: m.to };
+      });
+      // Let the switch to an Elo-limited Stockfish settle before it moves.
+      setTimeout(() => triggerAIMoveReference.current?.(g.fen(), history), 150);
+    },
+    [
+      difficulty,
+      handleLoadPosition,
+      prepareSparringOpponent,
+      sparring,
+      sparringOpponent,
+    ],
+  );
+
   // Practice a moment from a saved coached game: replay that game to the
   // position and play on from there with the coach.
   const handlePracticeCoachedMoment = useCallback(
@@ -1333,6 +1386,12 @@ const App = () => {
     sparringReference.current = false;
     setSparringOn(false);
     sparring.stop();
+    const restore = restoreAfterTrainerReference.current;
+    if (restore) {
+      restoreAfterTrainerReference.current = null;
+      setDifficulty(restore.difficulty);
+      setSparringOpponent(restore.sparringOpponent);
+    }
     updateEvalBar(gameReference.current.fen());
   }, [sparring, updateEvalBar]);
 
@@ -1493,6 +1552,7 @@ const App = () => {
         onOpenGameArchive={() => setArchiveOpen(true)}
         onOpenWeaknessDashboard={() => setWeaknessDashboardOpen(true)}
         onOpenTacticsNotebook={() => setTacticsNotebookOpen(true)}
+        onOpenOpeningTrainer={() => setOpeningTrainerOpen(true)}
         onOpenLichess={handleOpenLichess}
         opponent={opponent}
         onOpponentChange={(next) => {
@@ -1757,6 +1817,13 @@ const App = () => {
       )}
       {openingDrillOpen && (
         <OpeningDrillMode onClose={() => setOpeningDrillOpen(false)} />
+      )}
+      {openingTrainerOpen && (
+        <OpeningTrainerMode
+          onClose={() => setOpeningTrainerOpen(false)}
+          onBack={() => setOpeningTrainerOpen(false)}
+          onContinueInCoachedPlay={handleSparFromOpening}
+        />
       )}
       {endgameOpen && (
         <EndgameMode
