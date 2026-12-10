@@ -23,6 +23,7 @@ const {
   recordMistake,
   recordSession,
   steerMove,
+  upsertSession,
 } = await import("@/lib/opening-progress");
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -224,5 +225,18 @@ describe("onTargetPath", () => {
     expect(onTargetPath(target, ["d4", "Nf6"])).toBe(false);
     expect(onTargetPath(target, ["d4", "d5", "c4", "e6", "Nc3"])).toBe(false);
     expect(onTargetPath(null, ["d4"])).toBe(false);
+  });
+});
+
+describe("upsertSession", () => {
+  it("replaces the game's earlier session, or appends when it's gone", () => {
+    let progress = recordSession(emptyPresetProgress(), { at: 1, passed: false });
+    progress = recordSession(progress, { at: 2, passed: false });
+    const replaced = upsertSession(progress, 1, { at: 3, passed: true });
+    expect(replaced.sessions.map((entry) => entry.at)).toEqual([3, 2]);
+    const appended = upsertSession(progress, 99, { at: 4, passed: true });
+    expect(appended.sessions.map((entry) => entry.at)).toEqual([1, 2, 4]);
+    const first = upsertSession(progress, null, { at: 5, passed: true });
+    expect(first.sessions).toHaveLength(3);
   });
 });

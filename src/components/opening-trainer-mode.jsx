@@ -41,7 +41,7 @@ import {
   positionKey,
   recordCorrect,
   recordMistake,
-  recordSession,
+  upsertSession,
   savePresetProgress,
   steerMove,
 } from "@/lib/opening-progress";
@@ -50,6 +50,7 @@ import {
   classifyPlayerMove,
   fetchExplorer,
   formatEval,
+  gameOverVerdict,
   isOutOfBook,
   MAX_TRAINING_PLY,
   moveStats,
@@ -231,9 +232,22 @@ export default function OpeningTrainerMode({
 
   const [phase, setPhase] = useState("setup");
   const [presetId, setPresetId] = useState(saved.presetId ?? "qg-white");
-  const [bandId, setBandId] = useState(saved.bandId ?? "1600-2000");
-  const [speedsId, setSpeedsId] = useState(saved.speedsId ?? "blitz,rapid");
-  const [styleId, setStyleId] = useState(saved.styleId ?? "mainline");
+  // Saved ids that no longer exist fall back to the defaults.
+  const [bandId, setBandId] = useState(
+    RATING_BANDS.some((entry) => entry.id === saved.bandId)
+      ? saved.bandId
+      : "1600-2000",
+  );
+  const [speedsId, setSpeedsId] = useState(
+    SPEED_OPTIONS.some((entry) => entry.id === saved.speedsId)
+      ? saved.speedsId
+      : "blitz,rapid",
+  );
+  const [styleId, setStyleId] = useState(
+    Object.hasOwn(OPPONENT_STYLES, saved.styleId ?? "")
+      ? saved.styleId
+      : "mainline",
+  );
   const [token, setToken] = useState(() => readStorage(LICHESS_TOKEN_KEY));
   const [tokenDraft, setTokenDraft] = useState("");
   const [editingToken, setEditingToken] = useState(false);
@@ -263,6 +277,8 @@ export default function OpeningTrainerMode({
   const missedReference = useRef(new Set());
   // Cards already answered right this game (take-backs can't re-credit them).
   const creditedReference = useRef(new Set());
+  // When this game's session was recorded (null until it first finishes).
+  const sessionAtReference = useRef(null);
   const missCountReference = useRef(0);
   const reviewReference = useRef(false);
   // Bumped per plan request and per new result, so a late reply is dropped.
@@ -439,10 +455,16 @@ export default function OpeningTrainerMode({
         }
       }
 
-      const verdict = resultVerdict(playerCp);
+      const verdict = chess.isGameOver()
+        ? gameOverVerdict(chess, playerColor)
+        : resultVerdict(playerCp);
+      const at = Date.now();
+      const previousAt = sessionAtReference.current;
+      sessionAtReference.current = at;
+      // Finishing again after a take-back replaces this game's record.
       updateProgress((current) =>
-        recordSession(current, {
-          at: Date.now(),
+        upsertSession(current, previousAt, {
+          at,
           branch: cardBranch(
             { line: chess.history() },
             preset.moves.length,
@@ -555,10 +577,8 @@ export default function OpeningTrainerMode({
         const pick = steered
           ? { san: steered, games: steeredStats?.games ?? 0 }
           : (trap?.move ?? pickOpponentMove(data, style));
-        if (!steered) {
-          targetReference.current = null;
-          setSteering(false);
-        }
+        // Keep the target: after a take-back onto its line, steering resumes.
+        setSteering(Boolean(steered));
         if (!pick) {
           finish(session, "這個局面沒有足夠的真人走法");
           return;
@@ -571,13 +591,17 @@ export default function OpeningTrainerMode({
           {
             san: move.san,
             by: "opponent",
-            share: pick.games / data.total,
+            share: data.total ? pick.games / data.total : 0,
             games: pick.games,
             dubious: trap ? trap.loss : null,
           },
         ]);
         punishReference.current = trap
-          ? { san: move.san, loss: trap.loss, share: pick.games / data.total }
+          ? {
+              san: move.san,
+              loss: trap.loss,
+              share: data.total ? pick.games / data.total : 0,
+            }
           : null;
         setPunish(punishReference.current);
         runTurnReference.current(session);
@@ -594,10 +618,7 @@ export default function OpeningTrainerMode({
           ? null
           : cardAt(progressReference.current, fenBefore),
       );
-      if (steerMove(targetReference.current, chess.history()) === null) {
-        targetReference.current = null;
-        setSteering(false);
-      }
+      setSteering(steerMove(targetReference.current, chess.history()) !== null);
       setTrapAlert(null);
       const pending = analyze(fenBefore, CHECK_DEPTH);
       pending.catch(() => {});
@@ -653,6 +674,7 @@ export default function OpeningTrainerMode({
       reviewReference.current = Boolean(card);
       missedReference.current = new Set();
       creditedReference.current = new Set();
+      sessionAtReference.current = null;
       missCountReference.current = 0;
       setSteering(Boolean(target));
       setCardHere(null);
@@ -841,13 +863,6 @@ export default function OpeningTrainerMode({
   const undo = () => {
     const index = history.findLastIndex((item) => item.by === "player");
     if (index === -1) return;
-    // The game will be finished again; don't count it twice.
-    if (status === "done") {
-      updateProgress((current) => ({
-        ...current,
-        sessions: current.sessions.slice(0, -1),
-      }));
-    }
     sessionReference.current += 1;
     const session = sessionReference.current;
     const chess = chessReference.current;
@@ -1509,7 +1524,7 @@ export default function OpeningTrainerMode({
                 <p className="text-lg font-semibold">
                   {result.verdict.passed ? "✅" : "⚠️"} {result.verdict.label}
                   <span className="ml-2 font-mono text-base">
-                    {formatEval(result.playerCp)}
+                    {result.gameOver ? "" : formatEval(result.playerCp)}
                   </span>
                 </p>
                 <p className="text-sm opacity-90">

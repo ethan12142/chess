@@ -399,8 +399,40 @@ export const scoreToCp = (analysis) => {
  * @param {number} bestCp eval before the move, mover's view
  * @param {number} afterCp eval after the move, opponent's (side to move) view
  */
-export const centipawnLoss = (bestCp, afterCp) =>
-  Math.max(0, bestCp - -afterCp);
+export const centipawnLoss = (bestCp, afterCp) => {
+  // Mate scores (±~10000) would turn "mate in 6" → "+7.00" into a 90-pawn
+  // loss: cap both sides, and count staying clearly winning as no loss.
+  const best = clampCp(bestCp);
+  const after = clampCp(-afterCp);
+  if (best >= WINNING_CP && after >= WINNING_CP) return 0;
+  return Math.max(0, best - after);
+};
+
+/** Above this, the mover is clearly winning and the exact margin hardly matters. */
+export const WINNING_CP = 500;
+const CP_CAP = 1000;
+const clampCp = (cp) => Math.max(-CP_CAP, Math.min(CP_CAP, cp));
+
+/**
+ * The result of a game that ended in the opening (mate or a draw).
+ * @param {import("chess.js").Chess} chess the final position
+ * @param {"white"|"black"} playerColor
+ */
+export const gameOverVerdict = (chess, playerColor) => {
+  if (chess.isCheckmate()) {
+    return chess.turn() === playerColor[0]
+      ? { level: "lost", passed: false, label: "被將死了" }
+      : { level: "advantage", passed: true, label: "將死對手！" };
+  }
+  const reason = chess.isStalemate()
+    ? "逼和"
+    : chess.isThreefoldRepetition()
+      ? "三次重複"
+      : chess.isInsufficientMaterial()
+        ? "子力不足"
+        : "和棋";
+  return { level: "worse", passed: false, label: `和棋（${reason}）` };
+};
 
 /**
  * @param {number} cpLoss

@@ -216,6 +216,25 @@ export const recordSession = (progress, session) => ({
 });
 
 /**
+ * Record a game's session, replacing the one recorded at `previousAt` (the
+ * same game finished again after a take-back) when it is still there.
+ * @param {object} progress
+ * @param {number|null} previousAt
+ * @param {{at: number}} session
+ */
+export const upsertSession = (progress, previousAt, session) => {
+  const index =
+    previousAt === null
+      ? -1
+      : progress.sessions.findIndex((entry) => entry.at === previousAt);
+  if (index === -1) return recordSession(progress, session);
+  return {
+    ...progress,
+    sessions: progress.sessions.with(index, session),
+  };
+};
+
+/**
  * Label of the branch a game took: the first opponent reply after the
  * preset's moves, preceded by the player's own move when the player moves
  * first (e.g. "e6" or "c4 → e6"). Uses move numbers from the full line.

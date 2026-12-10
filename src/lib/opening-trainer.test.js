@@ -8,6 +8,7 @@ import {
   fetchExplorer,
   pruneExplorerCache,
   formatEval,
+  gameOverVerdict,
   isOutOfBook,
   MAX_TRAINING_PLY,
   moveStats,
@@ -295,5 +296,36 @@ describe("pruneExplorerCache", () => {
       "opening-explorer:b",
       "other-setting",
     ]);
+  });
+});
+
+describe("centipawnLoss with mate scores", () => {
+  it("doesn't call a still-winning move a 90-pawn loss", () => {
+    // Before: mate in 6 for the mover. After: opponent at -7.00.
+    expect(centipawnLoss(9994, -700)).toBe(0);
+  });
+  it("caps a lost mate at 10 pawns", () => {
+    // Before: +1.00. After: the opponent mates in 2.
+    expect(centipawnLoss(100, 9998)).toBe(1100);
+  });
+  it("still sees a drop from winning to equal", () => {
+    expect(centipawnLoss(9994, 0)).toBe(1000);
+  });
+});
+
+describe("gameOverVerdict", () => {
+  it("reads mates and draws from the player's side", () => {
+    const mated = new Chess();
+    for (const san of ["f3", "e5", "g4", "Qh4#"]) mated.move(san);
+    expect(gameOverVerdict(mated, "white")).toMatchObject({
+      level: "lost",
+      passed: false,
+    });
+    expect(gameOverVerdict(mated, "black")).toMatchObject({
+      level: "advantage",
+      passed: true,
+    });
+    const stalemate = new Chess("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1");
+    expect(gameOverVerdict(stalemate, "white").label).toContain("逼和");
   });
 });
