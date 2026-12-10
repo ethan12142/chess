@@ -189,8 +189,20 @@ export const pickReviewTarget = (
     startLine.every((san, index) => card.line[index] === san),
   );
   if (due.length === 0 || random() >= chance) return null;
-  return due[0];
+  // Any due card, so one unreachable card can't block the others.
+  return due[Math.min(due.length - 1, Math.floor(random() * due.length))];
 };
+
+/**
+ * Whether the game so far is still on `target.line` (up to and including
+ * the card's position).
+ * @param {{line: string[]}|null} target
+ * @param {string[]} played
+ */
+export const onTargetPath = (target, played) =>
+  Boolean(target) &&
+  played.length <= target.line.length &&
+  played.every((san, index) => target.line[index] === san);
 
 // ── Sessions & coverage ──────────────────────────────────────────────────────
 

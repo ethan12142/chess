@@ -15,6 +15,7 @@ const {
   dueCards,
   emptyPresetProgress,
   isMastered,
+  onTargetPath,
   pickReviewTarget,
   positionKey,
   progressSummary,
@@ -188,5 +189,40 @@ describe("cardBranch", () => {
   it("labels a black preset's branch with the reply to the player's move", () => {
     const line = ["d4", "d5", "c4", "e6", "Nc3"];
     expect(cardBranch({ line }, 4, "black")).toBe("3.Nc3");
+  });
+});
+
+describe("pickReviewTarget with several due cards", () => {
+  it("can pick any due card, not only the oldest", () => {
+    let progress = withMistake(0);
+    const otherLine = ["d4", "d5", "c4", "c6"];
+    const otherFen =
+      "rnbqkbnr/pp2pppp/2p5/3p4/2PP4/8/PP2PPPP/RNBQKBNR w KQkq - 0 3";
+    progress = recordMistake(progress, {
+      fen: otherFen,
+      line: otherLine,
+      wrongSan: "e4",
+      bestSan: "Nf3",
+      now: 1,
+    });
+    const rolls = [0, 0.9];
+    const picked = pickReviewTarget(progress, ["d4", "d5", "c4"], {
+      now: 2,
+      random: () => rolls.shift(),
+    });
+    expect(picked.line).toEqual(otherLine);
+  });
+});
+
+describe("onTargetPath", () => {
+  const target = { line: ["d4", "d5", "c4", "e6"] };
+  it("is true while the game follows the card's line, up to its position", () => {
+    expect(onTargetPath(target, ["d4", "d5"])).toBe(true);
+    expect(onTargetPath(target, ["d4", "d5", "c4", "e6"])).toBe(true);
+  });
+  it("is false after leaving the line, past it, or with no target", () => {
+    expect(onTargetPath(target, ["d4", "Nf6"])).toBe(false);
+    expect(onTargetPath(target, ["d4", "d5", "c4", "e6", "Nc3"])).toBe(false);
+    expect(onTargetPath(null, ["d4"])).toBe(false);
   });
 });

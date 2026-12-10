@@ -36,6 +36,7 @@ import {
   daysUntilDue,
   dueCards,
   loadPresetProgress,
+  onTargetPath,
   pickReviewTarget,
   positionKey,
   recordCorrect,
@@ -136,6 +137,8 @@ const pct = (value) => `${Math.round(value * 100)}%`;
 const SpeakToggle = ({ text }) => {
   const [playing, setPlaying] = useState(false);
   const playingReference = useRef(false);
+  // Each play gets an id; a cancelled utterance's late end event is ignored.
+  const playIdReference = useRef(0);
   // Unmounting stops only speech this toggle started.
   useEffect(
     () => () => {
@@ -146,16 +149,20 @@ const SpeakToggle = ({ text }) => {
   if (!isSpeechSupported() || !text) return null;
   const toggle = () => {
     if (playing) {
+      playIdReference.current += 1;
       stopSpeaking();
       playingReference.current = false;
       setPlaying(false);
       return;
     }
+    playIdReference.current += 1;
+    const playId = playIdReference.current;
     playingReference.current = true;
     setPlaying(true);
     speak(speakableText(text), {
       interrupt: true,
       onEnd: () => {
+        if (playId !== playIdReference.current) return;
         playingReference.current = false;
         setPlaying(false);
       },
@@ -214,7 +221,13 @@ export default function OpeningTrainerMode({
   onBack,
   onContinueInCoachedPlay,
 }) {
-  const [saved] = useState(loadSettings);
+  const [saved] = useState(() => {
+    const settings = loadSettings();
+    // A preset that no longer exists would show one opening but save another.
+    return TRAINER_PRESETS.some((entry) => entry.id === settings.presetId)
+      ? settings
+      : { ...settings, presetId: undefined };
+  });
 
   const [phase, setPhase] = useState("setup");
   const [presetId, setPresetId] = useState(saved.presetId ?? "qg-white");
@@ -232,6 +245,7 @@ export default function OpeningTrainerMode({
 
   const chessReference = useRef(new Chess());
   const engineReference = useRef(null);
+  const disposedReference = useRef(false);
   const sessionReference = useRef(0);
   const bestReference = useRef(null);
   const explorerReference = useRef(null);
@@ -247,6 +261,8 @@ export default function OpeningTrainerMode({
   // total misses, whether this game is a card review.
   const targetReference = useRef(null);
   const missedReference = useRef(new Set());
+  // Cards already answered right this game (take-backs can't re-credit them).
+  const creditedReference = useRef(new Set());
   const missCountReference = useRef(0);
   const reviewReference = useRef(false);
   // Bumped per plan request and per new result, so a late reply is dropped.
@@ -310,15 +326,19 @@ export default function OpeningTrainerMode({
     setProgress(next);
   };
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // StrictMode mounts, unmounts and mounts again: reopen on every mount.
+    disposedReference.current = false;
+    return () => {
+      disposedReference.current = true;
       sessionReference.current += 1;
       engineReference.current?.destroy();
-    },
-    [],
-  );
+      engineReference.current = null;
+    };
+  }, []);
 
   const engine = useCallback(() => {
+    if (disposedReference.current) throw new Error("Engine closed");
     if (!engineReference.current) {
       engineReference.current = new StockfishEngine();
     }
@@ -328,14 +348,32 @@ export default function OpeningTrainerMode({
   const analyze = useCallback(
     (fen, depth) => {
       const key = `${depth}|${positionKey(fen)}`;
+      const owner = sessionReference.current;
+      // Reuse a finished search, or one still pending for this game. A
+      // pending one from an earlier game will be skipped, so queue anew.
       const cached = evalCacheReference.current.get(key);
-      if (cached) return cached;
-      const run = queueReference.current.then(() =>
-        engine().analyze(fen, depth, 1),
-      );
+      if (cached && (cached.done || cached.owner === owner)) return cached.run;
+      // A search queued for an earlier game, take-back or a closed trainer is
+      // skipped, so it can't delay the current one.
+      const run = queueReference.current.then(() => {
+        if (owner !== sessionReference.current) {
+          throw new Error("Stale analysis");
+        }
+        return engine().analyze(fen, depth, 1);
+      });
       queueReference.current = run.catch(() => {});
-      evalCacheReference.current.set(key, run);
-      run.catch(() => evalCacheReference.current.delete(key));
+      const entry = { run, owner, done: false };
+      evalCacheReference.current.set(key, entry);
+      run
+        .then(() => {
+          entry.done = true;
+          return true;
+        })
+        .catch(() => {
+          if (evalCacheReference.current.get(key) === entry) {
+            evalCacheReference.current.delete(key);
+          }
+        });
       return run;
     },
     [engine],
@@ -469,7 +507,12 @@ export default function OpeningTrainerMode({
       const atCard =
         chess.turn() === playerColor[0] &&
         cardAt(progressReference.current, chess.fen()) !== null;
-      if (!atCard && isOutOfBook(data, ply)) {
+      // Nor while the opponent is steering toward a card along its line.
+      const steeringToCard = onTargetPath(
+        targetReference.current,
+        chess.history(),
+      );
+      if (!atCard && !steeringToCard && isOutOfBook(data, ply)) {
         finish(
           session,
           ply >= MAX_TRAINING_PLY
@@ -587,6 +630,7 @@ export default function OpeningTrainerMode({
 
   const start = useCallback(
     (card = null) => {
+      if (!token) return;
       writeStorage(
         SETTINGS_KEY,
         JSON.stringify({ presetId, bandId, speedsId, styleId }),
@@ -608,6 +652,7 @@ export default function OpeningTrainerMode({
       targetReference.current = target;
       reviewReference.current = Boolean(card);
       missedReference.current = new Set();
+      creditedReference.current = new Set();
       missCountReference.current = 0;
       setSteering(Boolean(target));
       setCardHere(null);
@@ -643,6 +688,7 @@ export default function OpeningTrainerMode({
       runTurn,
       speedsId,
       styleId,
+      token,
     ],
   );
 
@@ -752,8 +798,10 @@ export default function OpeningTrainerMode({
       if (
         verdict === "good" &&
         cardAt(progressReference.current, fenBefore) &&
-        !missedReference.current.has(positionKey(fenBefore))
+        !missedReference.current.has(positionKey(fenBefore)) &&
+        !creditedReference.current.has(positionKey(fenBefore))
       ) {
+        creditedReference.current.add(positionKey(fenBefore));
         updateProgress((current) => {
           const updated = recordCorrect(current, { fen: fenBefore });
           reviewed = updated.card;
@@ -1123,6 +1171,7 @@ export default function OpeningTrainerMode({
             </div>
 
             <OpeningProgressPanel
+              canReview={Boolean(token)}
               preset={preset}
               progress={progress}
               explorerOptions={{

@@ -130,9 +130,22 @@ export const hintOpeningMove = async ({ context, provider, apiKey, model }) =>
     provider,
     apiKey,
     model,
+    maxTokens: 400,
   });
 
-const generate = async ({ prompt, fen, provider, apiKey, model }) => {
+// The default OpenAI teacher prompt asks for candidate moves inline, which
+// would leak hidden answers; these prompts carry their own rules instead.
+const COACH_SYSTEM_PROMPT =
+  "You are a chess coach. Follow the user's instructions exactly, including any rule about what not to reveal.";
+
+const generate = async ({
+  prompt,
+  fen,
+  provider,
+  apiKey,
+  model,
+  maxTokens = 1200,
+}) => {
   const text =
     provider === "google"
       ? await generateGoogleText({ prompt, apiKey, model })
@@ -141,6 +154,8 @@ const generate = async ({ prompt, fen, provider, apiKey, model }) => {
           fen,
           apiKey,
           model,
+          systemPrompt: COACH_SYSTEM_PROMPT,
+          maxTokens,
         });
   const trimmed = (text || "").trim();
   if (!trimmed) throw new Error("AI 沒有回覆，請再試一次。");

@@ -31,7 +31,7 @@ const lineTail = (line, count = 6) => {
     .join(" ");
 };
 
-const CardRow = ({ card, onReviewCard }) => {
+const CardRow = ({ card, canReview, onReviewCard }) => {
   const days = daysUntilDue(card);
   const mastered = isMastered(card);
   return (
@@ -54,7 +54,12 @@ const CardRow = ({ card, onReviewCard }) => {
       >
         {days === 0 ? "待複習" : `${days} 天後`}
       </span>
-      <Button size="sm" variant="ghost" onClick={() => onReviewCard(card)}>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={!canReview}
+        onClick={() => onReviewCard(card)}
+      >
         練這題
       </Button>
     </div>
@@ -66,6 +71,7 @@ const CardRow = ({ card, onReviewCard }) => {
  * branches have been practiced, and the mistake cards to review.
  */
 export default function OpeningProgressPanel({
+  canReview = true,
   preset,
   progress,
   explorerOptions,
@@ -80,9 +86,13 @@ export default function OpeningProgressPanel({
   // reply — the ones never practiced are the gaps.
   const startPly = preset.moves.length;
   const opponentMovesFirst = startPly % 2 === (preset.side === "white" ? 1 : 0);
-  const [replies, setReplies] = useState(null);
+  // Replies are stored with the query they answer, so another preset's
+  // replies never show while a new fetch is in flight.
+  const [fetched, setFetched] = useState({ key: "", replies: null });
   const canFetch = opponentMovesFirst && Boolean(explorerOptions.token);
   const optionsKey = JSON.stringify(explorerOptions);
+  const fetchKey = `${preset.id}|${optionsKey}`;
+  const replies = fetched.key === fetchKey ? fetched.replies : null;
 
   useEffect(() => {
     if (!canFetch) return undefined;
@@ -92,8 +102,9 @@ export default function OpeningProgressPanel({
     fetchExplorer(chess.fen(), JSON.parse(optionsKey))
       .then((data) => {
         if (cancelled) return;
-        setReplies(
-          data.moves
+        setFetched({
+          key: fetchKey,
+          replies: data.moves
             .filter((move) => move.games / data.total >= 0.02)
             .map((move) => ({
               branch: branchLabel(
@@ -103,15 +114,15 @@ export default function OpeningProgressPanel({
               ),
               share: move.games / data.total,
             })),
-        );
+        });
       })
       .catch(() => {
-        if (!cancelled) setReplies(null);
+        if (!cancelled) setFetched({ key: fetchKey, replies: null });
       });
     return () => {
       cancelled = true;
     };
-  }, [canFetch, optionsKey, preset, startPly]);
+  }, [canFetch, fetchKey, optionsKey, preset, startPly]);
 
   const [openBranch, setOpenBranch] = useState(null);
 
@@ -171,7 +182,12 @@ export default function OpeningProgressPanel({
       </div>
 
       {due.length > 0 && (
-        <Button size="sm" onClick={() => onReviewCard(due[0])}>
+        <Button
+          size="sm"
+          disabled={!canReview}
+          title={canReview ? undefined : "先設定 Lichess token"}
+          onClick={() => onReviewCard(due[0])}
+        >
           <Target className="w-3.5 h-3.5 mr-1.5" />
           複習到期錯題（{due.length}）
         </Button>
@@ -239,6 +255,7 @@ export default function OpeningProgressPanel({
                         <CardRow
                           key={card.fen}
                           card={card}
+                          canReview={canReview}
                           onReviewCard={onReviewCard}
                         />
                       ))}
