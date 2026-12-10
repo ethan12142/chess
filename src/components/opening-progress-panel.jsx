@@ -1,12 +1,14 @@
 import { Chess } from "chess.js";
-import { Target } from "lucide-react";
+import { ChevronDown, ChevronRight, Target } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
   branchCoverage,
   branchLabel,
+  cardBranch,
   daysUntilDue,
+  FIRST_MOVES_BRANCH,
   isMastered,
   progressSummary,
   sortedCards,
@@ -27,6 +29,36 @@ const lineTail = (line, count = 6) => {
       return offset === 0 ? `${number}...${san}` : san;
     })
     .join(" ");
+};
+
+const CardRow = ({ card, onReviewCard }) => {
+  const days = daysUntilDue(card);
+  const mastered = isMastered(card);
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-lg border border-border/60 bg-background/30 px-2.5 py-1.5 text-xs ${
+        mastered ? "opacity-60" : ""
+      }`}
+    >
+      <div className="flex-1 min-w-0">
+        <p className="font-mono text-foreground truncate">
+          {lineTail(card.line)}
+        </p>
+        <p className="text-muted-foreground">
+          走過 {card.wrongSans.join("、")}，錯 {card.misses} 次
+          {mastered && " · ✅ 已掌握"}
+        </p>
+      </div>
+      <span
+        className={`shrink-0 ${days === 0 ? "text-yellow-300" : "text-muted-foreground"}`}
+      >
+        {days === 0 ? "待複習" : `${days} 天後`}
+      </span>
+      <Button size="sm" variant="ghost" onClick={() => onReviewCard(card)}>
+        練這題
+      </Button>
+    </div>
+  );
 };
 
 /**
@@ -81,19 +113,49 @@ export default function OpeningProgressPanel({
     };
   }, [canFetch, optionsKey, preset, startPly]);
 
+  const [openBranch, setOpenBranch] = useState(null);
+
+  // Cards grouped by the opponent branch they came from.
+  const cardsByBranch = new Map();
+  for (const card of cards) {
+    const branch = cardBranch(card, startPly, preset.side);
+    cardsByBranch.set(branch, [...(cardsByBranch.get(branch) ?? []), card]);
+  }
+
+  // One row per branch: the common human replies, then any branch that was
+  // practiced or has cards but isn't among them.
   const practiced = new Map(coverage.map((entry) => [entry.branch, entry]));
-  const rows =
+  const baseRows =
     canFetch && replies
-      ? [
-          ...replies.map((reply) => ({
-            ...reply,
-            ...(practiced.get(reply.branch) ?? { games: 0, passed: 0 }),
-          })),
-          ...coverage
-            .filter((entry) => !replies.some((r) => r.branch === entry.branch))
-            .map((entry) => ({ ...entry, share: null })),
-        ]
-      : coverage.map((entry) => ({ ...entry, share: null }));
+      ? replies
+      : coverage.map((entry) => ({ branch: entry.branch, share: null }));
+  const extraBranches = [
+    ...coverage.map((entry) => entry.branch),
+    ...cardsByBranch.keys(),
+  ].filter(
+    (branch, index, all) =>
+      all.indexOf(branch) === index &&
+      !baseRows.some((row) => row.branch === branch),
+  );
+  const rows = [
+    ...baseRows,
+    ...extraBranches.map((branch) => ({ branch, share: null })),
+  ]
+    .map((row) => {
+      const branchCards = cardsByBranch.get(row.branch) ?? [];
+      return {
+        ...row,
+        ...(practiced.get(row.branch) ?? { games: 0, passed: 0 }),
+        cards: branchCards,
+        dueCount: branchCards.filter((card) => daysUntilDue(card) === 0).length,
+      };
+    })
+    // The opening moves (before any reply) go first.
+    .toSorted(
+      (a, b) =>
+        Number(b.branch === FIRST_MOVES_BRANCH) -
+        Number(a.branch === FIRST_MOVES_BRANCH),
+    );
 
   return (
     <div className="rounded-xl border border-border bg-secondary/20 p-4 space-y-4">
@@ -108,78 +170,83 @@ export default function OpeningProgressPanel({
         </p>
       </div>
 
-      {rows.length > 0 && (
-        <div className="space-y-1.5">
-          <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-            變化覆蓋
-          </p>
-          {rows.map((row) => (
-            <div
-              key={row.branch}
-              className={`flex items-center gap-2 text-xs ${
-                row.games === 0 ? "text-muted-foreground/60" : "text-foreground"
-              }`}
-            >
-              <span className="w-32 font-mono truncate">{row.branch}</span>
-              <span className="w-24 text-muted-foreground">
-                {row.share === null ? "" : `真人 ${pct(row.share)}`}
-              </span>
-              <span className="flex-1">
-                {row.games === 0
-                  ? "還沒練過"
-                  : `練過 ${row.games} 盤 · 穩進中局 ${row.passed}/${row.games}`}
-              </span>
-            </div>
-          ))}
-        </div>
+      {due.length > 0 && (
+        <Button size="sm" onClick={() => onReviewCard(due[0])}>
+          <Target className="w-3.5 h-3.5 mr-1.5" />
+          複習到期錯題（{due.length}）
+        </Button>
       )}
 
-      {cards.length > 0 && (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-              錯題本
-            </p>
-            {due.length > 0 && (
-              <Button size="sm" onClick={() => onReviewCard(due[0])}>
-                <Target className="w-3.5 h-3.5 mr-1.5" />
-                複習到期錯題（{due.length}）
-              </Button>
-            )}
-          </div>
-          <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
-            {cards.map((card) => {
-              const days = daysUntilDue(card);
-              return (
-                <div
-                  key={card.fen}
-                  className="flex items-center gap-2 rounded-lg border border-border/60 bg-background/30 px-2.5 py-1.5 text-xs"
+      {rows.length > 0 && (
+        <div className="space-y-1">
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+            對手的變化與錯題
+          </p>
+          {rows.map((row) => {
+            const open = openBranch === row.branch;
+            const hasCards = row.cards.length > 0;
+            const Chevron = open ? ChevronDown : ChevronRight;
+            return (
+              <div key={row.branch}>
+                <button
+                  type="button"
+                  disabled={!hasCards}
+                  onClick={() => setOpenBranch(open ? null : row.branch)}
+                  className={`w-full flex items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs ${
+                    hasCards ? "hover:bg-secondary/60" : "cursor-default"
+                  } ${
+                    row.games === 0 && !hasCards
+                      ? "text-muted-foreground/60"
+                      : "text-foreground"
+                  }`}
                 >
-                  <div className="flex-1 min-w-0">
-                    <p className="font-mono text-foreground truncate">
-                      {lineTail(card.line)}
-                    </p>
-                    <p className="text-muted-foreground">
-                      走過 {card.wrongSans.join("、")}，錯 {card.misses} 次
-                      {isMastered(card) && " · ✅ 已掌握"}
-                    </p>
-                  </div>
-                  <span
-                    className={`shrink-0 ${days === 0 ? "text-yellow-300" : "text-muted-foreground"}`}
-                  >
-                    {days === 0 ? "待複習" : `${days} 天後`}
+                  <Chevron
+                    className={`w-3.5 h-3.5 shrink-0 ${hasCards ? "" : "invisible"}`}
+                  />
+                  <span className="w-28 font-mono truncate">{row.branch}</span>
+                  <span className="w-20 text-muted-foreground">
+                    {row.share === null ? "" : `真人 ${pct(row.share)}`}
                   </span>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => onReviewCard(card)}
-                  >
-                    練這題
-                  </Button>
-                </div>
-              );
-            })}
-          </div>
+                  <span className="flex-1 truncate">
+                    {row.games === 0
+                      ? row.branch === FIRST_MOVES_BRANCH
+                        ? ""
+                        : "還沒練過"
+                      : `練過 ${row.games} 盤 · 穩進中局 ${row.passed}/${row.games}`}
+                  </span>
+                  {hasCards && (
+                    <span
+                      className={`shrink-0 rounded-full border px-2 py-0.5 text-[11px] ${
+                        row.dueCount > 0
+                          ? "border-yellow-500/40 text-yellow-300"
+                          : "border-border text-muted-foreground"
+                      }`}
+                    >
+                      錯題 {row.cards.length}
+                      {row.dueCount > 0 ? ` · ${row.dueCount} 待複習` : ""}
+                    </span>
+                  )}
+                </button>
+                {open && (
+                  <div className="ml-5 mt-1 mb-2 space-y-1.5">
+                    {row.cards
+                      .toSorted(
+                        (a, b) =>
+                          Number(isMastered(a)) - Number(isMastered(b)) ||
+                          a.due - b.due,
+                      )
+                      .map((card) => (
+                        <CardRow
+                          key={card.fen}
+                          card={card}
+                          onReviewCard={onReviewCard}
+                        />
+                      ))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

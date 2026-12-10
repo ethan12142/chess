@@ -9,6 +9,8 @@ const {
   branchCoverage,
   branchLabel,
   cardAt,
+  cardBranch,
+  FIRST_MOVES_BRANCH,
   daysUntilDue,
   dueCards,
   emptyPresetProgress,
@@ -161,5 +163,30 @@ describe("sessions", () => {
       { branch: "2...e6", games: 2, passed: 1 },
       { branch: "2...dxc4", games: 1, passed: 1 },
     ]);
+  });
+});
+
+describe("cardBranch", () => {
+  it("groups a card under the opponent's first reply", () => {
+    const card = { line: ["d4", "d5", "c4", "e6", "Nc3", "Nf6"] };
+    expect(cardBranch(card, 3, "white")).toBe("2...e6");
+  });
+
+  it("puts cards before any reply in the first-moves group", () => {
+    expect(cardBranch({ line: ["d4", "d5", "c4"] }, 3, "white")).toBe(
+      FIRST_MOVES_BRANCH,
+    );
+    // Player moves first after the preset: their move alone isn't a branch.
+    expect(cardBranch({ line: ["e4", "e5"] }, 2, "white")).toBe(
+      FIRST_MOVES_BRANCH,
+    );
+    expect(cardBranch({ line: ["e4", "e5", "Nf3"] }, 2, "white")).toBe(
+      FIRST_MOVES_BRANCH,
+    );
+  });
+
+  it("labels a black preset's branch with the reply to the player's move", () => {
+    const line = ["d4", "d5", "c4", "e6", "Nc3"];
+    expect(cardBranch({ line }, 4, "black")).toBe("3.Nc3");
   });
 });

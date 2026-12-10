@@ -38,16 +38,30 @@ if (synth()) {
 /**
  * Speak `text`. By default it queues after whatever is being said; pass
  * `interrupt` to cut that off first (for things the student just asked for).
+ * `onEnd` runs once when it finishes, is cut off, or fails.
  */
-export const speak = (text, { interrupt = false, rate = 0.95 } = {}) => {
+export const speak = (text, { interrupt = false, rate = 0.95, onEnd } = {}) => {
   const s = synth();
-  if (!s || !text?.trim()) return;
+  if (!s || !text?.trim()) {
+    onEnd?.();
+    return;
+  }
   if (interrupt) s.cancel();
   const utterance = new window.SpeechSynthesisUtterance(text);
   const voice = pickVoice();
   if (voice) utterance.voice = voice;
   utterance.lang = voice?.lang ?? "zh-TW";
   utterance.rate = rate;
+  if (onEnd) {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      onEnd();
+    };
+    utterance.addEventListener("end", finish);
+    utterance.addEventListener("error", finish);
+  }
   s.speak(utterance);
 };
 

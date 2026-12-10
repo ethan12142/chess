@@ -224,6 +224,23 @@ export const branchLabel = (line, startPly, side) => {
   return parts.join(" ");
 };
 
+/** Label for cards before the opponent's first reply (no branch yet). */
+export const FIRST_MOVES_BRANCH = "開局前幾步";
+
+/**
+ * The opponent branch a mistake card belongs to, matching the coverage rows.
+ * @param {{line: string[]}} card
+ * @param {number} startPly the preset's length
+ * @param {"white"|"black"} side
+ */
+export const cardBranch = (card, startPly, side) => {
+  const label = branchLabel(card.line, startPly, side);
+  // A partial label (the player's own move, no opponent reply yet) isn't a branch.
+  const playerParity = side === "white" ? 0 : 1;
+  const firstReply = startPly % 2 === playerParity ? startPly + 1 : startPly;
+  return card.line.length > firstReply ? label : FIRST_MOVES_BRANCH;
+};
+
 /**
  * Per-branch practice counts, most practiced first.
  * @param {object} progress

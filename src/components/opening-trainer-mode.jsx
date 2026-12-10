@@ -3,10 +3,14 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   Eye,
+  Lightbulb,
+  Pause,
   RefreshCw,
   Sparkles,
+  Undo2,
   Swords,
   Users,
+  Volume2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -25,7 +29,7 @@ import {
 } from "@/hooks/use-ai-chat";
 import { pvToSan } from "@/lib/chess-helpers";
 import { LICHESS_TOKEN_KEY } from "@/lib/lichess-api";
-import { explainOpeningPlan } from "@/lib/opening-plan-ai";
+import { explainOpeningPlan, hintOpeningMove } from "@/lib/opening-plan-ai";
 import {
   branchLabel,
   cardAt,
@@ -60,6 +64,8 @@ import {
 } from "@/lib/opening-trainer";
 import { buildPositionFeatures } from "@/lib/position-features";
 import { loadActiveProfileId, loadProfiles } from "@/lib/profiles";
+import { isSpeechSupported, speak, stopSpeaking } from "@/lib/speech";
+import { speakableText } from "@/lib/spoken-coach";
 import { StockfishEngine } from "@/lib/stockfish";
 
 const CHECK_DEPTH = 13;
@@ -69,10 +75,10 @@ const TRAP_DEPTH = 10;
 const OPPONENT_DELAY_MS = 650;
 
 const SPEED_OPTIONS = [
-  { id: "blitz,rapid", label: "快棋＋快速" },
-  { id: "rapid", label: "快速（rapid）" },
-  { id: "blitz", label: "快棋（blitz）" },
-  { id: "rapid,classical", label: "快速＋慢棋" },
+  { id: "blitz", label: "3–8 分鐘（blitz）" },
+  { id: "blitz,rapid", label: "3–25 分鐘（blitz＋rapid）" },
+  { id: "rapid", label: "8–25 分鐘（rapid）" },
+  { id: "rapid,classical", label: "8 分鐘以上（rapid＋classical）" },
 ];
 
 const SETTINGS_KEY = "opening-trainer-settings";
@@ -125,6 +131,51 @@ const RESULT_STYLE = {
 };
 
 const pct = (value) => `${Math.round(value * 100)}%`;
+
+/** Play/stop button that reads the AI coach's text aloud. */
+const SpeakToggle = ({ text }) => {
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => () => stopSpeaking(), []);
+  if (!isSpeechSupported() || !text) return null;
+  const toggle = () => {
+    if (playing) {
+      stopSpeaking();
+      setPlaying(false);
+      return;
+    }
+    setPlaying(true);
+    speak(speakableText(text), {
+      interrupt: true,
+      onEnd: () => setPlaying(false),
+    });
+  };
+  return (
+    <Button size="sm" variant="ghost" onClick={toggle} className="h-7 px-2">
+      {playing ? (
+        <Pause className="w-3.5 h-3.5 mr-1.5" />
+      ) : (
+        <Volume2 className="w-3.5 h-3.5 mr-1.5" />
+      )}
+      {playing ? "停止" : "播放"}
+    </Button>
+  );
+};
+
+const PIECE_NAMES = {
+  p: "兵",
+  n: "騎士",
+  b: "主教",
+  r: "城堡",
+  q: "皇后",
+  k: "國王",
+};
+
+/** Name of the piece the engine's best move picks up, for a gentle hint. */
+const pieceToMove = (fen, uci) => {
+  if (!uci) return "";
+  const piece = new Chess(fen).get(uci.slice(0, 2));
+  return piece ? PIECE_NAMES[piece.type] : "";
+};
 
 /** SAN of a UCI move in a position, or the UCI itself if it doesn't parse. */
 const uciToSan = (fen, uci) => {
@@ -293,7 +344,8 @@ export default function OpeningTrainerMode({
     async (session, reason) => {
       const chess = chessReference.current;
       setStatus("finishing");
-      setFeedback(null);
+      // Keep the feedback on the player's last move: a final inaccuracy
+      // still needs its hints, answer and take-back.
 
       let playerCp;
       let bestLineSan = [];
@@ -584,6 +636,18 @@ export default function OpeningTrainerMode({
       const verdict = classifyPlayerMove(loss);
       const stats = moveStats(explorerReference.current, move.san, playerColor);
       const bestSan = uciToSan(fenBefore, before.bestMove);
+      // What the hint tools need: kept hidden until the player asks.
+      const hintFacts = {
+        fenBefore,
+        lineBefore: chess.history().slice(0, -1),
+        bestUci: before.bestMove,
+        bestLineSan: pvToSan(fenBefore, before.pv ?? []),
+        refutationSan: chess.isCheckmate()
+          ? []
+          : pvToSan(chess.fen(), after.pv ?? []),
+        pieceHint: false,
+        aiHint: { state: "idle", text: "", error: "" },
+      };
 
       if (verdict === "mistake") {
         chess.undo();
@@ -609,7 +673,7 @@ export default function OpeningTrainerMode({
           loss,
           stats,
           bestSan,
-          bestUci: before.bestMove,
+          ...hintFacts,
         });
         bestReference.current = {
           fen: fenBefore,
@@ -619,6 +683,18 @@ export default function OpeningTrainerMode({
         return;
       }
 
+      // Inaccuracies stay on the board but still go into the mistake book.
+      if (verdict === "inaccuracy") {
+        missedReference.current.add(positionKey(fenBefore));
+        updateProgress((current) =>
+          recordMistake(current, {
+            fen: fenBefore,
+            line: chess.history().slice(0, -1),
+            wrongSan: move.san,
+            bestSan,
+          }),
+        );
+      }
       setHistory((items) => [
         ...items,
         { san: move.san, by: "player", verdict, loss, stats },
@@ -653,12 +729,84 @@ export default function OpeningTrainerMode({
         bestSan,
         reviewed,
         punishOutcome,
+        ...hintFacts,
       });
       setRevealed(false);
       runTurn(session);
     },
     [analyze, playerColor, runTurn, updateProgress],
   );
+
+  // ── Take back: return to the player's last move and play it again ────────
+  const canUndo =
+    ["your-turn", "opponent", "loading", "error", "done"].includes(status) &&
+    history.some((item) => item.by === "player");
+
+  const undo = () => {
+    const index = history.findLastIndex((item) => item.by === "player");
+    if (index === -1) return;
+    sessionReference.current += 1;
+    const session = sessionReference.current;
+    const chess = chessReference.current;
+    while (chess.history().length > index) chess.undo();
+
+    const previous = chess.history({ verbose: true }).at(-1);
+    const before = history[index - 1];
+    punishReference.current =
+      before?.by === "opponent" && before.dubious
+        ? { san: before.san, loss: before.dubious, share: before.share }
+        : null;
+    setPunish(punishReference.current);
+    setHistory(history.slice(0, index));
+    setFen(chess.fen());
+    setLastMove(previous ? { from: previous.from, to: previous.to } : null);
+    // Retrying the move the feedback is about keeps its hints and answer.
+    setFeedback((current) =>
+      current && current.fenBefore === chess.fen() && current.verdict !== "good"
+        ? { ...current, retrying: true }
+        : null,
+    );
+    setResult(null);
+    setError("");
+    runTurn(session);
+  };
+
+  const askHint = async () => {
+    if (!feedback) return;
+    const target = feedback;
+    const setAiHint = (aiHint) =>
+      setFeedback((current) =>
+        current?.fenBefore === target.fenBefore && current.san === target.san
+          ? { ...current, aiHint }
+          : current,
+      );
+    setAiHint({ state: "loading", text: "", error: "" });
+    try {
+      const text = await hintOpeningMove({
+        ...aiSettings(),
+        context: {
+          openingName: openingName || preset.title,
+          line: target.lineBefore,
+          side: playerColor,
+          san: target.san,
+          lossCp: target.loss,
+          humanShare: target.stats?.share ?? null,
+          bestLineSan: target.bestLineSan,
+          refutationSan: target.refutationSan,
+          fen: target.fenBefore,
+          elo: getElo(),
+        },
+      });
+      setAiHint({ state: "ready", text, error: "" });
+    } catch (hintError) {
+      setAiHint({
+        state: "error",
+        text: "",
+        error:
+          hintError instanceof Error ? hintError.message : "AI 教練沒有回應",
+      });
+    }
+  };
 
   const askPlan = async () => {
     if (!result) return;
@@ -853,8 +1001,12 @@ export default function OpeningTrainerMode({
                 </div>
               </div>
               <div>
-                <p className="text-xs font-semibold text-foreground mb-2">
-                  時限
+                <p className="text-xs font-semibold text-foreground mb-1">
+                  對手參考哪種時限的對局
+                </p>
+                <p className="text-[11px] text-muted-foreground mb-2">
+                  對手會模仿 Lichess
+                  上這種時限的玩家怎麼走；時間越短，亂走和陷阱越多。
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {SPEED_OPTIONS.map((entry) => (
@@ -927,7 +1079,7 @@ export default function OpeningTrainerMode({
     }
   }
   const arrows =
-    feedback?.verdict === "mistake" && revealed && feedback.bestUci
+    feedback && revealed && feedback.bestUci && fen === feedback.fenBefore
       ? [
           {
             startSquare: feedback.bestUci.slice(0, 2),
@@ -938,6 +1090,7 @@ export default function OpeningTrainerMode({
       : [];
 
   const isPlayerTurn = status === "your-turn";
+  const hasAiKey = Boolean(aiSettings().apiKey);
   const humanMoves = explorer && isPlayerTurn ? explorer.moves.slice(0, 6) : [];
 
   const statusLine = {
@@ -1011,10 +1164,22 @@ export default function OpeningTrainerMode({
                   {mistakeCount > 0 ? ` · 失誤 ${mistakeCount} 次` : ""}
                 </p>
               </div>
-              <Button size="sm" variant="ghost" onClick={() => start()}>
-                <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                再一盤
-              </Button>
+              <div className="flex items-center gap-1 shrink-0">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={undo}
+                  disabled={!canUndo}
+                  title="退回你上一步之前，重新走"
+                >
+                  <Undo2 className="w-3.5 h-3.5 mr-1.5" />
+                  悔棋
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => start()}>
+                  <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                  再一盤
+                </Button>
+              </div>
             </div>
 
             {steering && status !== "done" && (
@@ -1072,7 +1237,7 @@ export default function OpeningTrainerMode({
                   {feedback.verdict === "inaccuracy" &&
                     `${feedback.san} 可以接受，但不精確（-${(feedback.loss / 100).toFixed(2)}）`}
                   {feedback.verdict === "mistake" &&
-                    `${feedback.san} 會讓局面掉 ${(feedback.loss / 100).toFixed(2)} 兵，已退回，再想想`}
+                    `${feedback.san} 會讓局面掉 ${(feedback.loss / 100).toFixed(2)} 兵，已退回並記入錯題本，再想想`}
                 </p>
                 {feedback.stats ? (
                   <p className="text-muted-foreground">
@@ -1092,11 +1257,7 @@ export default function OpeningTrainerMode({
                 )}
                 {feedback.punishOutcome === "missed" && (
                   <p className="text-yellow-300">
-                    🪤 對手上一步是可疑棋，這步沒有完全懲罰到
-                    {feedback.bestSan
-                      ? `（Stockfish 首選 ${feedback.bestSan}）`
-                      : ""}
-                    。
+                    🪤 對手上一步是可疑棋，這步沒有完全懲罰到。
                   </p>
                 )}
                 {feedback.reviewed && (
@@ -1105,26 +1266,103 @@ export default function OpeningTrainerMode({
                     {daysUntilDue(feedback.reviewed)} 天後
                   </p>
                 )}
-                {feedback.verdict === "inaccuracy" && feedback.bestSan && (
-                  <p className="text-muted-foreground">
-                    Stockfish 首選：{feedback.bestSan}
+                {feedback.verdict === "inaccuracy" && !feedback.retrying && (
+                  <p className="text-xs text-muted-foreground">
+                    📒
+                    已記入錯題本，之後會再考你這個局面。想改走更好的棋可以按「悔棋重走」。
                   </p>
                 )}
-                {feedback.verdict === "mistake" &&
-                  (revealed ? (
-                    <p className="text-muted-foreground">
-                      答案：{feedback.bestSan}（棋盤上的綠色箭頭）
-                    </p>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onClick={() => setRevealed(true)}
-                    >
-                      <Eye className="w-3.5 h-3.5 mr-1.5" />
-                      顯示答案
-                    </Button>
-                  ))}
+                {feedback.retrying && (
+                  <p className="text-xs text-muted-foreground">
+                    ↩️ 已退回 {feedback.san} 之前，找找更好的一步。
+                  </p>
+                )}
+                {feedback.verdict !== "good" && (
+                  <div className="space-y-2 pt-1">
+                    {feedback.pieceHint && !revealed && (
+                      <p className="text-yellow-200">
+                        💡 提示：Stockfish 首選是動你的
+                        {pieceToMove(feedback.fenBefore, feedback.bestUci) ||
+                          "某顆子"}
+                        。
+                      </p>
+                    )}
+                    {feedback.aiHint.state === "loading" && (
+                      <p className="text-muted-foreground">AI 教練思考中…</p>
+                    )}
+                    {feedback.aiHint.state === "ready" && (
+                      <div className="rounded-lg bg-background/40 p-3 text-foreground/90">
+                        <div className="prose prose-invert prose-sm max-w-none">
+                          <ReactMarkdown>{feedback.aiHint.text}</ReactMarkdown>
+                        </div>
+                        <div className="flex justify-end">
+                          <SpeakToggle
+                            key={feedback.aiHint.text}
+                            text={feedback.aiHint.text}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    {feedback.aiHint.state === "error" && (
+                      <p className="text-red-300">{feedback.aiHint.error}</p>
+                    )}
+                    {revealed && (
+                      <p className="text-foreground">
+                        答案：Stockfish 首選 {feedback.bestSan}
+                        {fen === feedback.fenBefore
+                          ? "（棋盤上的綠色箭頭）"
+                          : ""}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-1">
+                      {!feedback.pieceHint && !revealed && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setFeedback((current) => ({
+                              ...current,
+                              pieceHint: true,
+                            }))
+                          }
+                        >
+                          <Lightbulb className="w-3.5 h-3.5 mr-1.5" />
+                          提示
+                        </Button>
+                      )}
+                      {feedback.aiHint.state !== "ready" &&
+                        feedback.aiHint.state !== "loading" &&
+                        (hasAiKey ? (
+                          <Button size="sm" variant="ghost" onClick={askHint}>
+                            <Sparkles className="w-3.5 h-3.5 mr-1.5" />問 AI
+                            教練（不說答案）
+                          </Button>
+                        ) : (
+                          <span className="self-center text-xs text-muted-foreground">
+                            在 Settings 設定 AI key 後可以問 AI 教練
+                          </span>
+                        ))}
+                      {!revealed && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setRevealed(true)}
+                        >
+                          <Eye className="w-3.5 h-3.5 mr-1.5" />
+                          顯示答案
+                        </Button>
+                      )}
+                      {feedback.verdict === "inaccuracy" &&
+                        !feedback.retrying &&
+                        canUndo && (
+                          <Button size="sm" variant="ghost" onClick={undo}>
+                            <Undo2 className="w-3.5 h-3.5 mr-1.5" />
+                            悔棋重走
+                          </Button>
+                        )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1183,7 +1421,7 @@ export default function OpeningTrainerMode({
                       接著下中局（陪練模式・Stockfish {band.engineElo}）
                     </Button>
                   )}
-                  {aiSettings().apiKey ? (
+                  {hasAiKey ? (
                     plan.state !== "ready" && (
                       <Button
                         size="sm"
@@ -1207,8 +1445,13 @@ export default function OpeningTrainerMode({
                   <p className="text-xs text-red-300">{plan.error}</p>
                 )}
                 {plan.state === "ready" && (
-                  <div className="rounded-lg border border-border/60 bg-background/50 p-3 text-sm text-foreground leading-relaxed prose prose-sm prose-invert max-w-none">
-                    <ReactMarkdown>{plan.text}</ReactMarkdown>
+                  <div className="rounded-lg border border-border/60 bg-background/50 p-3 text-sm text-foreground leading-relaxed">
+                    <div className="prose prose-sm prose-invert max-w-none">
+                      <ReactMarkdown>{plan.text}</ReactMarkdown>
+                    </div>
+                    <div className="flex justify-end">
+                      <SpeakToggle key={plan.text} text={plan.text} />
+                    </div>
                   </div>
                 )}
               </div>

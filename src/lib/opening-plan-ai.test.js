@@ -6,8 +6,12 @@ vi.mock("./coach-language", () => ({
   languageInstruction: () => "用繁體中文回答。",
 }));
 
-const { buildPlanPrompt, explainOpeningPlan } =
-  await import("./opening-plan-ai");
+const {
+  buildMoveHintPrompt,
+  buildPlanPrompt,
+  explainOpeningPlan,
+  hintOpeningMove,
+} = await import("./opening-plan-ai");
 
 const context = {
   openingName: "D37 Queen's Gambit Declined",
@@ -50,5 +54,50 @@ describe("explainOpeningPlan", () => {
         apiKey: "k",
       }),
     ).rejects.toThrow("AI 沒有回覆");
+  });
+});
+
+const hintContext = {
+  openingName: "D08 Albin Countergambit",
+  line: ["d4", "d5", "c4", "e5", "dxe5", "d4"],
+  side: "white",
+  san: "e3",
+  lossCp: 52,
+  humanShare: 0.12,
+  bestLineSan: ["Nf3", "Nc6"],
+  refutationSan: ["Bb4+"],
+  fen: "rnbqkbnr/ppp2ppp/8/4P3/2Pp4/8/PP2PPPP/RNBQKBNR w KQkq - 0 4",
+  elo: 1700,
+};
+
+describe("buildMoveHintPrompt", () => {
+  it("gives the hidden facts and forbids revealing the move", () => {
+    const prompt = buildMoveHintPrompt(hintContext);
+    expect(prompt).toContain("1.d4 d5 2.c4 e5 3.dxe5 d4");
+    expect(prompt).toContain("走了 e3");
+    expect(prompt).toContain("0.5 兵");
+    expect(prompt).toContain("12%");
+    expect(prompt).toContain("Nf3 Nc6");
+    expect(prompt).toContain("Bb4+");
+    expect(prompt).toContain("絕對不可以說出最佳著");
+  });
+
+  it("handles an unknown move share and empty lines", () => {
+    const prompt = buildMoveHintPrompt({
+      ...hintContext,
+      humanShare: null,
+      bestLineSan: [],
+      refutationSan: [],
+    });
+    expect(prompt).toContain("幾乎沒人這樣走");
+    expect(prompt).not.toContain("Stockfish 最佳變化");
+  });
+});
+
+describe("hintOpeningMove", () => {
+  it("returns the trimmed reply", async () => {
+    await expect(
+      hintOpeningMove({ context: hintContext, provider: "openai", apiKey: "k" }),
+    ).resolves.toBe("plan");
   });
 });

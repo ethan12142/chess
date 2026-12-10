@@ -60,17 +60,79 @@ ${languageInstruction()}`;
 };
 
 /**
- * @param {{ context: object, provider: 'google'|'openai', apiKey: string, model?: string, fen: string }} options
+ * Socratic hint after a wrong move in the opening trainer. The model sees the
+ * engine's best line and the reply that punishes the student's move so it
+ * points the right way, but must not reveal the move, the piece or the square.
+ * @param {{
+ *   openingName: string,
+ *   line: string[],
+ *   side: "white"|"black",
+ *   san: string,
+ *   lossCp: number,
+ *   humanShare: number|null,
+ *   bestLineSan: string[],
+ *   refutationSan: string[],
+ *   fen: string,
+ *   elo?: number,
+ * }} context
+ */
+export const buildMoveHintPrompt = ({
+  openingName,
+  line,
+  side,
+  san,
+  lossCp,
+  humanShare,
+  bestLineSan,
+  refutationSan,
+  fen,
+  elo = 1500,
+}) => {
+  const sideZh = side === "white" ? "白方" : "黑方";
+  const share =
+    humanShare === null || humanShare === undefined
+      ? "資料庫裡幾乎沒人這樣走"
+      : `這個分數段有 ${Math.round(humanShare * 100)}% 的人這樣走`;
+  return [
+    `你是一位西洋棋開局教練，學生約 ${elo} 分，執${sideZh}，正在練「${openingName || "開局"}」。`,
+    languageInstruction(),
+    "",
+    `學生在 ${numbered(line) || "開局第一步"} 之後走了 ${san}，Stockfish 認為這步吃虧約 ${(lossCp / 100).toFixed(1)} 兵（${share}）。學生還沒看答案，想自己再想一次。`,
+    "",
+    "要求：",
+    "- 絕對不可以說出最佳著、要動哪一顆棋子、要走到哪一格，也不可以說出對手的應對著法。",
+    `- 先用一句話點出 ${san} 的問題方向（例如忽略了對手的威脅、違反了這個開局的典型原則、太早動某類子），但不要講出具體著法。`,
+    "- 再用 1–2 個引導問題，帶學生想這個開局在這裡的典型想法（例如：中心誰在控制？哪個子還沒出動？對手下一步想做什麼？）。",
+    "- 不要條列、不要標題，像坐在旁邊說話，總共不超過 4 句。",
+    "- 只能依據下面的事實，不可以自己加入任何著法或評估分數。",
+    "",
+    "事實（只給你參考，不能透露給學生）：",
+    `- 走這步之前的局面 FEN：${fen}`,
+    bestLineSan.length > 0
+      ? `- Stockfish 最佳變化：${bestLineSan.join(" ")}`
+      : null,
+    refutationSan.length > 0
+      ? `- 學生這步之後，對手最好的應對：${refutationSan.join(" ")}`
+      : null,
+  ]
+    .filter((entry) => entry !== null)
+    .join("\n");
+};
+
+/**
+ * @param {{ context: object, provider: 'google'|'openai', apiKey: string, model?: string }} options
  * @returns {Promise<string>}
  */
-export const explainOpeningPlan = async ({
-  context,
-  fen,
-  provider,
-  apiKey,
-  model,
-}) => {
-  const prompt = buildPlanPrompt(context);
+export const hintOpeningMove = async ({ context, provider, apiKey, model }) =>
+  generate({
+    prompt: buildMoveHintPrompt(context),
+    fen: context.fen,
+    provider,
+    apiKey,
+    model,
+  });
+
+const generate = async ({ prompt, fen, provider, apiKey, model }) => {
   const text =
     provider === "google"
       ? await generateGoogleText({ prompt, apiKey, model })
@@ -84,3 +146,16 @@ export const explainOpeningPlan = async ({
   if (!trimmed) throw new Error("AI 沒有回覆，請再試一次。");
   return trimmed;
 };
+
+/**
+ * @param {{ context: object, provider: 'google'|'openai', apiKey: string, model?: string, fen: string }} options
+ * @returns {Promise<string>}
+ */
+export const explainOpeningPlan = async ({
+  context,
+  fen,
+  provider,
+  apiKey,
+  model,
+}) =>
+  generate({ prompt: buildPlanPrompt(context), fen, provider, apiKey, model });
