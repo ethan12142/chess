@@ -1237,6 +1237,37 @@ const App = () => {
     [handleLoadPosition, prepareSparringOpponent, sparring],
   );
 
+  // Play on into the middlegame from an opening-trainer line: coached play
+  // against Stockfish at the trainer's opponent strength.
+  const handleSparFromOpening = useCallback(
+    ({ line, playerColor: color, elo }) => {
+      setOpeningTrainerOpen(false);
+      const g = new Chess();
+      for (const san of line) g.move(san);
+      setPlayerColor(color);
+      playerColorReference.current = color;
+      setBoardOrientation(color);
+      handleLoadPosition({ game: g, keepOpponent: true });
+      prepareSparringOpponent();
+      setSparringOpponent("engine");
+      setOpponent("engine");
+      setDifficulty(`elo-${elo}`);
+      if (g.turn() === color[0]) {
+        sparring.startTurn(g.fen(), g.history().at(-1) ?? null);
+        return;
+      }
+      sparring.awaitOpponent();
+      const replay = new Chess();
+      const history = g.history({ verbose: true }).map((m) => {
+        replay.move(m);
+        return { san: m.san, fen: replay.fen(), from: m.from, to: m.to };
+      });
+      // Let the switch to an Elo-limited Stockfish settle before it moves.
+      setTimeout(() => triggerAIMoveReference.current?.(g.fen(), history), 150);
+    },
+    [handleLoadPosition, prepareSparringOpponent, sparring],
+  );
+
   // Practice a moment from a saved coached game: replay that game to the
   // position and play on from there with the coach.
   const handlePracticeCoachedMoment = useCallback(
@@ -1765,6 +1796,7 @@ const App = () => {
         <OpeningTrainerMode
           onClose={() => setOpeningTrainerOpen(false)}
           onBack={() => setOpeningTrainerOpen(false)}
+          onContinueInCoachedPlay={handleSparFromOpening}
         />
       )}
       {endgameOpen && (

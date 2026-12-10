@@ -4,16 +4,28 @@ import {
   ArrowLeftRight,
   Eye,
   RefreshCw,
+  Sparkles,
   Swords,
   Users,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Chessboard } from "react-chessboard";
+import ReactMarkdown from "react-markdown";
 
 import OpeningProgressPanel from "@/components/opening-progress-panel";
 import { Button } from "@/components/ui/button";
+import {
+  getApiKey,
+  getElo,
+  getGoogleApiKey,
+  getGoogleModel,
+  getModel,
+  getProvider,
+} from "@/hooks/use-ai-chat";
+import { pvToSan } from "@/lib/chess-helpers";
 import { LICHESS_TOKEN_KEY } from "@/lib/lichess-api";
+import { explainOpeningPlan } from "@/lib/opening-plan-ai";
 import {
   branchLabel,
   cardAt,
@@ -38,16 +50,22 @@ import {
   moveStats,
   OPPONENT_STYLES,
   pickOpponentMove,
+  pickTrapMove,
   RATING_BANDS,
   resultVerdict,
   scoreToCp,
   TRAINER_PRESETS,
+  trapCandidates,
+  trapWarning,
 } from "@/lib/opening-trainer";
+import { buildPositionFeatures } from "@/lib/position-features";
 import { loadActiveProfileId, loadProfiles } from "@/lib/profiles";
 import { StockfishEngine } from "@/lib/stockfish";
 
 const CHECK_DEPTH = 13;
 const FINAL_DEPTH = 16;
+// Trap mode checks several candidate moves per turn: keep each search short.
+const TRAP_DEPTH = 10;
 const OPPONENT_DELAY_MS = 650;
 
 const SPEED_OPTIONS = [
@@ -58,6 +76,13 @@ const SPEED_OPTIONS = [
 ];
 
 const SETTINGS_KEY = "opening-trainer-settings";
+
+const aiSettings = () => {
+  const provider = getProvider();
+  return provider === "google"
+    ? { provider, apiKey: getGoogleApiKey(), model: getGoogleModel() }
+    : { provider, apiKey: getApiKey(), model: getModel() };
+};
 
 const readStorage = (key) => {
   try {
@@ -121,7 +146,11 @@ const uciToSan = (fen, uci) => {
  * sampled from the Lichess Opening Explorer at a chosen rating band, and
  * Stockfish checks the player's moves until the game leaves book.
  */
-export default function OpeningTrainerMode({ onClose, onBack }) {
+export default function OpeningTrainerMode({
+  onClose,
+  onBack,
+  onContinueInCoachedPlay,
+}) {
   const [saved] = useState(loadSettings);
 
   const [phase, setPhase] = useState("setup");
@@ -144,6 +173,12 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
   const explorerReference = useRef(null);
   // runTurn calls itself after the opponent moves; a ref breaks the cycle.
   const runTurnReference = useRef(() => {});
+  // Stockfish searches run one at a time (a new search would abort the one
+  // in flight); results are cached per position and depth.
+  const queueReference = useRef(Promise.resolve());
+  const evalCacheReference = useRef(new Map());
+  // The opponent's dubious move the player should punish, in trap mode.
+  const punishReference = useRef(null);
   // Per game: the card being steered toward, positions missed this game,
   // total misses, whether this game is a card review.
   const targetReference = useRef(null);
@@ -166,6 +201,9 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
   const [result, setResult] = useState(null);
   const [steering, setSteering] = useState(false);
   const [cardHere, setCardHere] = useState(null);
+  const [punish, setPunish] = useState(null);
+  const [trapAlert, setTrapAlert] = useState(null);
+  const [plan, setPlan] = useState({ state: "idle", text: "", error: "" });
 
   const preset =
     TRAINER_PRESETS.find((entry) => entry.id === presetId) ??
@@ -200,12 +238,50 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
     [],
   );
 
-  const engine = () => {
+  const engine = useCallback(() => {
     if (!engineReference.current) {
       engineReference.current = new StockfishEngine();
     }
     return engineReference.current;
-  };
+  }, []);
+
+  const analyze = useCallback(
+    (fen, depth) => {
+      const key = `${depth}|${positionKey(fen)}`;
+      const cached = evalCacheReference.current.get(key);
+      if (cached) return cached;
+      const run = queueReference.current.then(() =>
+        engine().analyze(fen, depth, 1),
+      );
+      queueReference.current = run.catch(() => {});
+      evalCacheReference.current.set(key, run);
+      run.catch(() => evalCacheReference.current.delete(key));
+      return run;
+    },
+    [engine],
+  );
+
+  /** Centipawns each candidate move costs the side to move at `fen`. */
+  const evaluateCandidates = useCallback(
+    async (fen, candidates) => {
+      const bestCp = scoreToCp(await analyze(fen, TRAP_DEPTH));
+      const evaluated = [];
+      for (const move of candidates) {
+        const next = new Chess(fen);
+        try {
+          next.move(move.san);
+        } catch {
+          continue;
+        }
+        const afterCp = next.isCheckmate()
+          ? -10_000
+          : scoreToCp(await analyze(next.fen(), TRAP_DEPTH));
+        evaluated.push({ move, loss: centipawnLoss(bestCp, afterCp) });
+      }
+      return evaluated;
+    },
+    [analyze],
+  );
 
   const explorerOptions = useCallback(
     () => ({ ratings: band.ratings, speeds: speedsId.split(","), token }),
@@ -220,15 +296,17 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
       setFeedback(null);
 
       let playerCp;
+      let bestLineSan = [];
       if (chess.isCheckmate()) {
         playerCp = chess.turn() === playerColor[0] ? -10_000 : 10_000;
       } else if (chess.isGameOver()) {
         playerCp = 0;
       } else {
         try {
-          const analysis = await engine().analyze(chess.fen(), FINAL_DEPTH, 1);
+          const analysis = await analyze(chess.fen(), FINAL_DEPTH);
           if (session !== sessionReference.current) return;
           const cp = scoreToCp(analysis);
+          bestLineSan = pvToSan(chess.fen(), analysis.pv);
           playerCp = chess.turn() === playerColor[0] ? cp : -cp;
         } catch (analysisError) {
           if (session !== sessionReference.current) return;
@@ -257,10 +335,18 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
           review: reviewReference.current,
         }),
       );
-      setResult({ playerCp, reason, verdict });
+      setResult({
+        playerCp,
+        reason,
+        verdict,
+        fen: chess.fen(),
+        line: chess.history(),
+        bestLineSan,
+      });
+      setPlan({ state: "idle", text: "", error: "" });
       setStatus("done");
     },
-    [playerColor, preset, updateProgress],
+    [analyze, playerColor, preset, updateProgress],
   );
 
   // ── One turn: opponent samples from the explorer, or wait for the player ──
@@ -320,9 +406,24 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
               playerColor === "white" ? "black" : "white",
             )
           : null;
+        // Trap mode: play a popular move Stockfish dislikes when there is one.
+        let trap = null;
+        if (!steered && style.trap) {
+          try {
+            trap = pickTrapMove(
+              await evaluateCandidates(
+                chess.fen(),
+                trapCandidates(data, style.minShare),
+              ),
+            );
+          } catch {
+            trap = null;
+          }
+          if (session !== sessionReference.current) return;
+        }
         const pick = steered
           ? { san: steered, games: steeredStats?.games ?? 0 }
-          : pickOpponentMove(data, style);
+          : (trap?.move ?? pickOpponentMove(data, style));
         if (!steered) {
           targetReference.current = null;
           setSteering(false);
@@ -341,8 +442,13 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
             by: "opponent",
             share: pick.games / data.total,
             games: pick.games,
+            dubious: trap ? trap.loss : null,
           },
         ]);
+        punishReference.current = trap
+          ? { san: move.san, loss: trap.loss, share: pick.games / data.total }
+          : null;
+        setPunish(punishReference.current);
         runTurnReference.current(session);
         return;
       }
@@ -361,11 +467,30 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
         targetReference.current = null;
         setSteering(false);
       }
-      const pending = engine().analyze(fenBefore, CHECK_DEPTH, 1);
+      setTrapAlert(null);
+      const pending = analyze(fenBefore, CHECK_DEPTH);
       pending.catch(() => {});
       bestReference.current = { fen: fenBefore, pending };
+
+      // Trap mode: warn when many players at this level go wrong here.
+      if (style.trap) {
+        try {
+          const evaluated = await evaluateCandidates(
+            fenBefore,
+            trapCandidates(data, 0.05),
+          );
+          if (
+            session === sessionReference.current &&
+            chessReference.current.fen() === fenBefore
+          ) {
+            setTrapAlert(trapWarning(evaluated, data.total));
+          }
+        } catch {
+          // A missing warning is fine.
+        }
+      }
     },
-    [explorerOptions, finish, playerColor, style],
+    [analyze, evaluateCandidates, explorerOptions, finish, playerColor, style],
   );
 
   useEffect(() => {
@@ -395,6 +520,9 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
       missCountReference.current = 0;
       setSteering(Boolean(target));
       setCardHere(null);
+      punishReference.current = null;
+      setPunish(null);
+      setTrapAlert(null);
 
       setFen(chess.fen());
       setOrientation(playerColor);
@@ -428,15 +556,13 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
         const cached = bestReference.current;
         before =
           cached?.fen === fenBefore
-            ? await cached.pending.catch(() =>
-                engine().analyze(fenBefore, CHECK_DEPTH, 1),
-              )
-            : await engine().analyze(fenBefore, CHECK_DEPTH, 1);
+            ? await cached.pending.catch(() => analyze(fenBefore, CHECK_DEPTH))
+            : await analyze(fenBefore, CHECK_DEPTH);
         if (session !== sessionReference.current) return;
 
         after = chess.isCheckmate()
           ? { scoreCp: null, isMate: true, mateIn: 0 }
-          : await engine().analyze(chess.fen(), CHECK_DEPTH, 1);
+          : await analyze(chess.fen(), CHECK_DEPTH);
         if (session !== sessionReference.current) return;
       } catch (analysisError) {
         if (session !== sessionReference.current) return;
@@ -511,12 +637,58 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
         });
       }
       setCardHere(null);
-      setFeedback({ verdict, san: move.san, loss, stats, bestSan, reviewed });
+      setTrapAlert(null);
+      const punishOutcome = punishReference.current
+        ? verdict === "good"
+          ? "punished"
+          : "missed"
+        : null;
+      punishReference.current = null;
+      setPunish(null);
+      setFeedback({
+        verdict,
+        san: move.san,
+        loss,
+        stats,
+        bestSan,
+        reviewed,
+        punishOutcome,
+      });
       setRevealed(false);
       runTurn(session);
     },
-    [playerColor, runTurn, updateProgress],
+    [analyze, playerColor, runTurn, updateProgress],
   );
+
+  const askPlan = async () => {
+    if (!result) return;
+    const settings = aiSettings();
+    setPlan({ state: "loading", text: "", error: "" });
+    try {
+      const features = buildPositionFeatures(result.fen).cards ?? [];
+      const text = await explainOpeningPlan({
+        ...settings,
+        fen: result.fen,
+        context: {
+          openingName,
+          line: result.line,
+          side: playerColor,
+          evalText: formatEval(result.playerCp),
+          bestLineSan: result.bestLineSan,
+          features,
+          elo: getElo(),
+        },
+      });
+      setPlan({ state: "ready", text, error: "" });
+    } catch (planError) {
+      setPlan({
+        state: "error",
+        text: "",
+        error:
+          planError instanceof Error ? planError.message : "AI 教練沒有回應",
+      });
+    }
+  };
 
   const handleDrop = (from, to) => {
     if (status !== "your-turn") return false;
@@ -851,6 +1023,21 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
               </div>
             )}
 
+            {punish && status === "your-turn" && (
+              <div className="rounded-xl border border-orange-500/40 bg-orange-500/10 px-4 py-2 text-xs text-orange-200">
+                🪤 對手剛走的 {punish.san} 是可疑棋：這個分數段有{" "}
+                {pct(punish.share)} 的人這樣走，但 Stockfish 認為他吃虧{" "}
+                {(punish.loss / 100).toFixed(1)} 兵。找出懲罰的方法！
+              </div>
+            )}
+
+            {trapAlert && status === "your-turn" && (
+              <div className="rounded-xl border border-orange-500/40 bg-orange-500/10 px-4 py-2 text-xs text-orange-200">
+                ⚠️ 小心陷阱：這個分數段有 {pct(trapAlert.share)} 的人在這裡走出
+                Stockfish 判定為失誤的棋。
+              </div>
+            )}
+
             {cardHere && status === "your-turn" && (
               <div className="rounded-xl border border-yellow-500/40 bg-yellow-500/10 px-4 py-2 text-xs text-yellow-200">
                 ⚠️ 這個局面你之前走錯過 {cardHere.misses} 次（走過{" "}
@@ -896,6 +1083,20 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
                 ) : (
                   <p className="text-muted-foreground">
                     資料庫裡幾乎沒人走 {feedback.san}。
+                  </p>
+                )}
+                {feedback.punishOutcome === "punished" && (
+                  <p className="text-green-300">
+                    🪤 抓到了！這就是懲罰對手可疑棋的方法。
+                  </p>
+                )}
+                {feedback.punishOutcome === "missed" && (
+                  <p className="text-yellow-300">
+                    🪤 對手上一步是可疑棋，這步沒有完全懲罰到
+                    {feedback.bestSan
+                      ? `（Stockfish 首選 ${feedback.bestSan}）`
+                      : ""}
+                    。
                   </p>
                 )}
                 {feedback.reviewed && (
@@ -965,6 +1166,51 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
                     換開局
                   </Button>
                 </div>
+                <div className="flex gap-2 flex-wrap pt-2 border-t border-white/10">
+                  {onContinueInCoachedPlay && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        onContinueInCoachedPlay({
+                          line: result.line,
+                          playerColor,
+                          elo: band.engineElo,
+                        })
+                      }
+                    >
+                      <Swords className="w-3.5 h-3.5 mr-1.5" />
+                      接著下中局（陪練模式・Stockfish {band.engineElo}）
+                    </Button>
+                  )}
+                  {aiSettings().apiKey ? (
+                    plan.state !== "ready" && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={plan.state === "loading"}
+                        onClick={askPlan}
+                      >
+                        <Sparkles className="w-3.5 h-3.5 mr-1.5" />
+                        {plan.state === "loading"
+                          ? "教練思考中…"
+                          : "請 AI 教練講解中局計畫"}
+                      </Button>
+                    )
+                  ) : (
+                    <p className="text-[11px] opacity-70 self-center">
+                      在 Settings 設定 AI API key，就能請 AI 教練講解中局計畫。
+                    </p>
+                  )}
+                </div>
+                {plan.state === "error" && (
+                  <p className="text-xs text-red-300">{plan.error}</p>
+                )}
+                {plan.state === "ready" && (
+                  <div className="rounded-lg border border-border/60 bg-background/50 p-3 text-sm text-foreground leading-relaxed prose prose-sm prose-invert max-w-none">
+                    <ReactMarkdown>{plan.text}</ReactMarkdown>
+                  </div>
+                )}
               </div>
             )}
 

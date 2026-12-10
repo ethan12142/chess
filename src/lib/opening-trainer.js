@@ -17,12 +17,33 @@ export const EXPLORER_RATINGS = [
 ];
 
 /** Rating bands offered in the setup screen (each is a list of buckets). */
+// `engineElo`: Stockfish strength for playing on into the middlegame.
 export const RATING_BANDS = [
-  { id: "1200-1600", label: "1200–1600", ratings: [1200, 1400] },
-  { id: "1400-1800", label: "1400–1800", ratings: [1400, 1600] },
-  { id: "1600-2000", label: "1600–2000", ratings: [1600, 1800] },
-  { id: "1800-2200", label: "1800–2200", ratings: [1800, 2000] },
-  { id: "2000+", label: "2000+", ratings: [2000, 2200, 2500] },
+  {
+    id: "1200-1600",
+    label: "1200–1600",
+    ratings: [1200, 1400],
+    engineElo: 1400,
+  },
+  {
+    id: "1400-1800",
+    label: "1400–1800",
+    ratings: [1400, 1600],
+    engineElo: 1600,
+  },
+  {
+    id: "1600-2000",
+    label: "1600–2000",
+    ratings: [1600, 1800],
+    engineElo: 1800,
+  },
+  {
+    id: "1800-2200",
+    label: "1800–2200",
+    ratings: [1800, 2000],
+    engineElo: 2000,
+  },
+  { id: "2000+", label: "2000+", ratings: [2000, 2200, 2500], engineElo: 2200 },
 ];
 
 /**
@@ -44,7 +65,22 @@ export const OPPONENT_STYLES = {
     exponent: 0.4,
     minShare: 0.01,
   },
+  trap: {
+    label: "陷阱／騙招",
+    description:
+      "專挑「很多人走、但 Stockfish 說很差」的棋，練你懲罰對手；也會提醒你哪裡是大家常掉進去的坑。",
+    exponent: 1,
+    minShare: 0.03,
+    trap: true,
+  },
 };
+
+/** A move costing its side at least this much (cp) counts as dubious. */
+export const TRAP_MIN_LOSS = 60;
+/** Explorer moves worth checking with Stockfish in trap mode. */
+export const TRAP_CANDIDATES = 6;
+/** A player move at least this popular that loses this much is a trap. */
+export const TRAP_WARNING_SHARE = 0.05;
 
 /** Book ends when the position has fewer games than this. */
 export const MIN_BOOK_GAMES = 30;
@@ -380,5 +416,59 @@ export const moveStats = (explorer, san, moverColor) => {
     games: move.games,
     share: move.games / explorer.total,
     score: (wins + move.draws / 2) / move.games,
+  };
+};
+
+// ── Trap mode ────────────────────────────────────────────────────────────────
+
+/**
+ * The explorer moves worth evaluating: the most played ones above a share.
+ * @param {{total: number, moves: object[]}} explorer
+ * @param {number} [minShare]
+ */
+export const trapCandidates = (explorer, minShare = 0.03) =>
+  explorer.total
+    ? explorer.moves
+        .filter((move) => move.games / explorer.total >= minShare)
+        .slice(0, TRAP_CANDIDATES)
+    : [];
+
+/**
+ * Pick among dubious moves (losing at least TRAP_MIN_LOSS for their side),
+ * weighted by how often humans play them; null if there are none.
+ * @param {{move: {games: number}, loss: number}[]} evaluated
+ * @param {() => number} [random]
+ * @returns {{move: object, loss: number}|null}
+ */
+export const pickTrapMove = (evaluated, random = Math.random) => {
+  const dubious = evaluated.filter((entry) => entry.loss >= TRAP_MIN_LOSS);
+  if (dubious.length === 0) return null;
+  const sum = dubious.reduce((total, entry) => total + entry.move.games, 0);
+  let roll = random() * sum;
+  for (const entry of dubious) {
+    roll -= entry.move.games;
+    if (roll < 0) return entry;
+  }
+  return dubious.at(-1);
+};
+
+/**
+ * In the player's position: how many people at this level fall for a
+ * popular losing move. Null when nothing popular loses much.
+ * @param {{move: {games: number, san: string}, loss: number}[]} evaluated
+ * @param {number} total games in the position
+ * @returns {{share: number, count: number}|null}
+ */
+export const trapWarning = (evaluated, total) => {
+  if (!total) return null;
+  const traps = evaluated.filter(
+    (entry) =>
+      entry.loss > MOVE_THRESHOLDS.inaccuracy &&
+      entry.move.games / total >= TRAP_WARNING_SHARE,
+  );
+  if (traps.length === 0) return null;
+  return {
+    share: traps.reduce((sum, entry) => sum + entry.move.games, 0) / total,
+    count: traps.length,
   };
 };

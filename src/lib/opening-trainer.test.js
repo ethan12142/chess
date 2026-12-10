@@ -13,9 +13,13 @@ import {
   normalizeExplorer,
   OPPONENT_STYLES,
   pickOpponentMove,
+  pickTrapMove,
+  RATING_BANDS,
   resultVerdict,
   scoreToCp,
   TRAINER_PRESETS,
+  trapCandidates,
+  trapWarning,
 } from "@/lib/opening-trainer";
 
 // Shape of a real explorer.lichess.ovh/lichess response (trimmed).
@@ -210,5 +214,50 @@ describe("TRAINER_PRESETS", () => {
       const chess = new Chess();
       for (const san of preset.moves) expect(chess.move(san)).toBeTruthy();
     }
+  });
+});
+
+describe("trap mode", () => {
+  const explorer = normalizeExplorer(RAW);
+
+  it("checks the most played moves above the share floor", () => {
+    expect(trapCandidates(explorer, 0.05).map((m) => m.san)).toEqual([
+      "e6",
+      "dxc4",
+      "c6",
+    ]);
+    expect(trapCandidates({ total: 0, moves: [] })).toEqual([]);
+  });
+
+  it("only picks dubious moves, weighted by games", () => {
+    const [e6, dxc4, c6] = explorer.moves;
+    const evaluated = [
+      { move: e6, loss: 5 },
+      { move: dxc4, loss: 80 },
+      { move: c6, loss: 150 },
+    ];
+    // dxc4 250 games, c6 230 games → first half of the roll is dxc4.
+    expect(pickTrapMove(evaluated, () => 0.1).move.san).toBe("dxc4");
+    expect(pickTrapMove(evaluated, () => 0.99).move.san).toBe("c6");
+    expect(pickTrapMove([{ move: e6, loss: 10 }])).toBeNull();
+  });
+
+  it("warns when a popular move loses a lot", () => {
+    const [e6, dxc4, , e5] = explorer.moves;
+    expect(
+      trapWarning(
+        [
+          { move: e6, loss: 0 },
+          { move: dxc4, loss: 200 },
+          { move: e5, loss: 300 },
+        ],
+        explorer.total,
+      ),
+    ).toEqual({ share: 0.25, count: 1 });
+    expect(trapWarning([{ move: e6, loss: 0 }], explorer.total)).toBeNull();
+  });
+
+  it("gives every rating band an engine strength", () => {
+    for (const band of RATING_BANDS) expect(band.engineElo).toBeGreaterThan(0);
   });
 });
