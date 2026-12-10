@@ -11,8 +11,23 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Chessboard } from "react-chessboard";
 
+import OpeningProgressPanel from "@/components/opening-progress-panel";
 import { Button } from "@/components/ui/button";
 import { LICHESS_TOKEN_KEY } from "@/lib/lichess-api";
+import {
+  branchLabel,
+  cardAt,
+  daysUntilDue,
+  dueCards,
+  loadPresetProgress,
+  pickReviewTarget,
+  positionKey,
+  recordCorrect,
+  recordMistake,
+  recordSession,
+  savePresetProgress,
+  steerMove,
+} from "@/lib/opening-progress";
 import {
   centipawnLoss,
   classifyPlayerMove,
@@ -28,6 +43,7 @@ import {
   scoreToCp,
   TRAINER_PRESETS,
 } from "@/lib/opening-trainer";
+import { loadActiveProfileId, loadProfiles } from "@/lib/profiles";
 import { StockfishEngine } from "@/lib/stockfish";
 
 const CHECK_DEPTH = 13;
@@ -106,7 +122,7 @@ const uciToSan = (fen, uci) => {
  * Stockfish checks the player's moves until the game leaves book.
  */
 export default function OpeningTrainerMode({ onClose, onBack }) {
-  const saved = useRef(loadSettings()).current;
+  const [saved] = useState(loadSettings);
 
   const [phase, setPhase] = useState("setup");
   const [presetId, setPresetId] = useState(saved.presetId ?? "qg-white");
@@ -115,6 +131,11 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
   const [styleId, setStyleId] = useState(saved.styleId ?? "mainline");
   const [token, setToken] = useState(() => readStorage(LICHESS_TOKEN_KEY));
   const [tokenDraft, setTokenDraft] = useState("");
+  const [profileId] = useState(() => loadActiveProfileId(loadProfiles()));
+  const [progress, setProgress] = useState(() =>
+    loadPresetProgress(profileId, saved.presetId ?? "qg-white"),
+  );
+  const progressReference = useRef(progress);
 
   const chessReference = useRef(new Chess());
   const engineReference = useRef(null);
@@ -123,8 +144,14 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
   const explorerReference = useRef(null);
   // runTurn calls itself after the opponent moves; a ref breaks the cycle.
   const runTurnReference = useRef(() => {});
+  // Per game: the card being steered toward, positions missed this game,
+  // total misses, whether this game is a card review.
+  const targetReference = useRef(null);
+  const missedReference = useRef(new Set());
+  const missCountReference = useRef(0);
+  const reviewReference = useRef(false);
 
-  const [fen, setFen] = useState(chessReference.current.fen());
+  const [fen, setFen] = useState(() => new Chess().fen());
   const [orientation, setOrientation] = useState("white");
   const [status, setStatus] = useState("idle");
   const [error, setError] = useState("");
@@ -137,6 +164,8 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
   const [showHumans, setShowHumans] = useState(false);
   const [mistakeCount, setMistakeCount] = useState(0);
   const [result, setResult] = useState(null);
+  const [steering, setSteering] = useState(false);
+  const [cardHere, setCardHere] = useState(null);
 
   const preset =
     TRAINER_PRESETS.find((entry) => entry.id === presetId) ??
@@ -145,6 +174,23 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
   const band =
     RATING_BANDS.find((entry) => entry.id === bandId) ?? RATING_BANDS[2];
   const style = OPPONENT_STYLES[styleId] ?? OPPONENT_STYLES.mainline;
+
+  const updateProgress = useCallback(
+    (change) => {
+      const next = change(progressReference.current);
+      progressReference.current = next;
+      setProgress(next);
+      savePresetProgress(profileId, presetId, next);
+    },
+    [presetId, profileId],
+  );
+
+  const selectPreset = (id) => {
+    setPresetId(id);
+    const next = loadPresetProgress(profileId, id);
+    progressReference.current = next;
+    setProgress(next);
+  };
 
   useEffect(
     () => () => {
@@ -196,10 +242,25 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
         }
       }
 
-      setResult({ playerCp, reason, verdict: resultVerdict(playerCp) });
+      const verdict = resultVerdict(playerCp);
+      updateProgress((current) =>
+        recordSession(current, {
+          at: Date.now(),
+          branch: branchLabel(
+            chess.history(),
+            preset.moves.length,
+            playerColor,
+          ),
+          playerCp,
+          passed: verdict.passed,
+          mistakes: missCountReference.current,
+          review: reviewReference.current,
+        }),
+      );
+      setResult({ playerCp, reason, verdict });
       setStatus("done");
     },
-    [playerColor],
+    [playerColor, preset, updateProgress],
   );
 
   // ── One turn: opponent samples from the explorer, or wait for the player ──
@@ -249,7 +310,23 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
         await new Promise((resolve) => setTimeout(resolve, OPPONENT_DELAY_MS));
         if (session !== sessionReference.current) return;
 
-        const pick = pickOpponentMove(data, style);
+        // Head back toward a mistake card while the game still follows its
+        // line; otherwise sample like a human would.
+        const steered = steerMove(targetReference.current, chess.history());
+        const steeredStats = steered
+          ? moveStats(
+              data,
+              steered,
+              playerColor === "white" ? "black" : "white",
+            )
+          : null;
+        const pick = steered
+          ? { san: steered, games: steeredStats?.games ?? 0 }
+          : pickOpponentMove(data, style);
+        if (!steered) {
+          targetReference.current = null;
+          setSteering(false);
+        }
         if (!pick) {
           finish(session, "這個局面沒有足夠的真人走法");
           return;
@@ -275,6 +352,15 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
       setStatus("your-turn");
       setShowHumans(false);
       const fenBefore = chess.fen();
+      setCardHere(
+        missedReference.current.has(positionKey(fenBefore))
+          ? null
+          : cardAt(progressReference.current, fenBefore),
+      );
+      if (steerMove(targetReference.current, chess.history()) === null) {
+        targetReference.current = null;
+        setSteering(false);
+      }
       const pending = engine().analyze(fenBefore, CHECK_DEPTH, 1);
       pending.catch(() => {});
       bestReference.current = { fen: fenBefore, pending };
@@ -286,32 +372,51 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
     runTurnReference.current = runTurn;
   }, [runTurn]);
 
-  const start = useCallback(() => {
-    writeStorage(
-      SETTINGS_KEY,
-      JSON.stringify({ presetId, bandId, speedsId, styleId }),
-    );
-    sessionReference.current += 1;
-    const session = sessionReference.current;
+  const start = useCallback(
+    (card = null) => {
+      writeStorage(
+        SETTINGS_KEY,
+        JSON.stringify({ presetId, bandId, speedsId, styleId }),
+      );
+      sessionReference.current += 1;
+      const session = sessionReference.current;
 
-    const chess = new Chess();
-    for (const san of preset.moves) chess.move(san);
-    chessReference.current = chess;
+      // A card review jumps straight to the card's position; a normal game
+      // may steer the opponent toward a due card.
+      const chess = new Chess();
+      for (const san of card ? card.line : preset.moves) chess.move(san);
+      chessReference.current = chess;
+      const target = card
+        ? null
+        : pickReviewTarget(progressReference.current, preset.moves);
+      targetReference.current = target;
+      reviewReference.current = Boolean(card);
+      missedReference.current = new Set();
+      missCountReference.current = 0;
+      setSteering(Boolean(target));
+      setCardHere(null);
 
-    setFen(chess.fen());
-    setOrientation(playerColor);
-    setHistory(chess.history().map((san) => ({ san, by: "preset" })));
-    setLastMove(null);
-    setFeedback(null);
-    setRevealed(false);
-    setExplorer(null);
-    setOpeningName("");
-    setMistakeCount(0);
-    setResult(null);
-    setError("");
-    setPhase("train");
-    runTurn(session);
-  }, [bandId, playerColor, preset, presetId, runTurn, speedsId, styleId]);
+      setFen(chess.fen());
+      setOrientation(playerColor);
+      setHistory(
+        chess.history().map((san, index) => ({
+          san,
+          by: index < preset.moves.length ? "preset" : "review",
+        })),
+      );
+      setLastMove(null);
+      setFeedback(null);
+      setRevealed(false);
+      setExplorer(null);
+      setOpeningName("");
+      setMistakeCount(0);
+      setResult(null);
+      setError("");
+      setPhase("train");
+      runTurn(session);
+    },
+    [bandId, playerColor, preset, presetId, runTurn, speedsId, styleId],
+  );
 
   // ── Player move: Stockfish judges it, mistakes are taken back ─────────────
   const checkMove = useCallback(
@@ -356,6 +461,18 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
 
       if (verdict === "mistake") {
         chess.undo();
+        missedReference.current.add(positionKey(fenBefore));
+        missCountReference.current += 1;
+        updateProgress((current) =>
+          recordMistake(current, {
+            fen: fenBefore,
+            line: chess.history(),
+            wrongSan: move.san,
+            bestSan,
+          }),
+        );
+        // The red feedback already covers this game's miss.
+        setCardHere(null);
         setFen(chess.fen());
         setLastMove(null);
         setMistakeCount((count) => count + 1);
@@ -380,11 +497,25 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
         ...items,
         { san: move.san, by: "player", verdict, loss, stats },
       ]);
-      setFeedback({ verdict, san: move.san, loss, stats, bestSan });
+      // A card answered right on the first try this game moves its review out.
+      let reviewed = null;
+      if (
+        verdict === "good" &&
+        cardAt(progressReference.current, fenBefore) &&
+        !missedReference.current.has(positionKey(fenBefore))
+      ) {
+        updateProgress((current) => {
+          const updated = recordCorrect(current, { fen: fenBefore });
+          reviewed = updated.card;
+          return updated.progress;
+        });
+      }
+      setCardHere(null);
+      setFeedback({ verdict, san: move.san, loss, stats, bestSan, reviewed });
       setRevealed(false);
       runTurn(session);
     },
-    [playerColor, runTurn],
+    [playerColor, runTurn, updateProgress],
   );
 
   const handleDrop = (from, to) => {
@@ -494,7 +625,7 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
                 {TRAINER_PRESETS.map((entry) => (
                   <button
                     key={entry.id}
-                    onClick={() => setPresetId(entry.id)}
+                    onClick={() => selectPreset(entry.id)}
                     className={`text-left rounded-xl border p-3 transition-colors ${
                       entry.id === presetId
                         ? "border-primary bg-primary/10"
@@ -594,8 +725,19 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
               </div>
             </div>
 
+            <OpeningProgressPanel
+              preset={preset}
+              progress={progress}
+              explorerOptions={{
+                ratings: band.ratings,
+                speeds: speedsId.split(","),
+                token,
+              }}
+              onReviewCard={(card) => start(card)}
+            />
+
             <div className="flex justify-end">
-              <Button onClick={start} disabled={!token}>
+              <Button onClick={() => start()} disabled={!token}>
                 <Swords className="w-4 h-4 mr-1.5" />
                 開始訓練
               </Button>
@@ -697,11 +839,24 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
                   {mistakeCount > 0 ? ` · 失誤 ${mistakeCount} 次` : ""}
                 </p>
               </div>
-              <Button size="sm" variant="ghost" onClick={start}>
+              <Button size="sm" variant="ghost" onClick={() => start()}>
                 <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
                 再一盤
               </Button>
             </div>
+
+            {steering && status !== "done" && (
+              <div className="rounded-xl border border-primary/30 bg-primary/10 px-4 py-2 text-xs text-primary">
+                🎯 複習模式：對手會把你帶回之前走錯的局面
+              </div>
+            )}
+
+            {cardHere && status === "your-turn" && (
+              <div className="rounded-xl border border-yellow-500/40 bg-yellow-500/10 px-4 py-2 text-xs text-yellow-200">
+                ⚠️ 這個局面你之前走錯過 {cardHere.misses} 次（走過{" "}
+                {cardHere.wrongSans.join("、")}），這次想清楚再走。
+              </div>
+            )}
 
             {status === "error" && (
               <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-4 text-sm text-red-300 space-y-2">
@@ -741,6 +896,12 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
                 ) : (
                   <p className="text-muted-foreground">
                     資料庫裡幾乎沒人走 {feedback.san}。
+                  </p>
+                )}
+                {feedback.reviewed && (
+                  <p className="text-green-300">
+                    ✅ 錯題答對！下次複習：
+                    {daysUntilDue(feedback.reviewed)} 天後
                   </p>
                 )}
                 {feedback.verdict === "inaccuracy" && feedback.bestSan && (
@@ -783,10 +944,19 @@ export default function OpeningTrainerMode({ onClose, onBack }) {
                     : `途中失誤 ${mistakeCount} 次（已退回重下）。`}
                 </p>
                 <div className="flex gap-2 pt-1">
-                  <Button size="sm" onClick={start}>
+                  <Button size="sm" onClick={() => start()}>
                     <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
                     再一盤（對手會走別的）
                   </Button>
+                  {dueCards(progress).length > 0 && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() => start(dueCards(progress)[0])}
+                    >
+                      下一題錯題（{dueCards(progress).length}）
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"
