@@ -313,7 +313,9 @@ export const timeClassBreakdown = (
       timeClass,
       games: b.games,
       accuracy: average(b.accuracies),
-      errorsPerGame: b.games ? Math.round((b.errors / b.games) * 10) / 10 : null,
+      errorsPerGame: b.games
+        ? Math.round((b.errors / b.games) * 10) / 10
+        : null,
       timePressureErrors: b.clockedErrors ? b.pressureErrors : null,
       clockedErrors: b.clockedErrors,
     }));
@@ -412,7 +414,16 @@ const LICHESS_TRAINING_THEMES = {
  * Lichess theme-training URL for a mistake category, or null.
  * @param {string} categoryId a mistake-tagger category id
  */
+// Categories with no in-app puzzle theme that still have a Lichess one:
+// "hangingPiece" there means winning an undefended piece — exactly the
+// missed chance to win material.
+const LICHESS_ONLY_THEMES = {
+  "missed-material": "hangingPiece",
+};
+
 export const lichessTrainingUrl = (categoryId) => {
-  const theme = LICHESS_TRAINING_THEMES[CATEGORY_TO_PUZZLE_THEME[categoryId]];
+  const theme =
+    LICHESS_ONLY_THEMES[categoryId] ??
+    LICHESS_TRAINING_THEMES[CATEGORY_TO_PUZZLE_THEME[categoryId]];
   return theme ? `https://lichess.org/training/${theme}` : null;
 };

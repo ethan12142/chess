@@ -1,10 +1,34 @@
-import { Lock, Sparkles, Target, TrendingUp, Users, X } from "lucide-react";
+import {
+  Loader2,
+  Lock,
+  Sparkles,
+  Target,
+  TrendingUp,
+  Users,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 
 import { ProfileAvatar } from "@/components/profile-switcher";
 import TrendChart from "@/components/trend-chart";
 import { Button } from "@/components/ui/button";
 import { TIME_CLASS_LABELS } from "@/lib/archive-view";
+import {
+  diagnoseEndgame,
+  MIN_ENDGAME_GAMES,
+  CONTESTED_EVAL,
+  ENDGAME_MAX_PIECES,
+  QUICK_MOVE_SECONDS as ENDGAME_QUICK_SECONDS,
+  WINNING_EVAL,
+} from "@/lib/endgame-diagnosis";
+import {
+  diagnoseMiddlegame,
+  MIDDLEGAME_RANGE,
+  MIN_LOSING_MOVES,
+  QUICK_MOVE_SECONDS,
+  tagMiddlegameMoves,
+  untaggedMiddlegameMoves,
+} from "@/lib/middlegame-diagnosis";
 import { accountNames, ownsRecord, PLATFORMS } from "@/lib/profiles";
 import {
   aggregateMistakeCategories,
@@ -210,6 +234,489 @@ const CoachOverview = ({ rows, activeId, onOpen }) => (
     })}
   </div>
 );
+
+// ── Middlegame diagnosis (moves 15–25) ──────────────────────────────────
+const CAUSES = [
+  {
+    id: "tactical",
+    label: "戰術類",
+    hint: "漏看抓叉、讓子被吃、錯過得子",
+    color: "bg-orange-400",
+    advice:
+      "主要是戰術問題：刷戰術題有效。先練下面最常出現的主題，Lichess 會依程度調整難度。",
+  },
+  {
+    id: "timePressure",
+    label: "時間不足",
+    hint: "剩不到 10% 基本時間（至少 30 秒）",
+    color: "bg-sky-400",
+    advice:
+      "主要是時間問題：多刷題幫助不大。開局下快一點、把時間留給中局，並在第 15 步左右檢查剩餘時間。",
+  },
+  {
+    id: "positional",
+    label: "局面判斷",
+    hint: "沒有偵測到戰術：計畫或子力位置出問題",
+    color: "bg-violet-400",
+    advice:
+      "主要是局面判斷問題：刷戰術題幫助有限。複盤時在評分開始下滑的那步停下來，想想「這裡的計畫是什麼」，再和引擎的建議比較。",
+  },
+];
+
+const percent = (n, total) => (total ? Math.round((n / total) * 100) : 0);
+
+// Moves tagged per tick: each takes ~60 ms, so the page stays responsive.
+const TAG_BATCH = 2;
+
+const MiddlegameDiagnosis = ({ games: archivedGames, username, sinceDays }) => {
+  // Inaccuracies have no stored tactic tags; tag them in small batches
+  // (cached for the session) instead of freezing the dialog while it opens.
+  const pending = useMemo(
+    () => untaggedMiddlegameMoves(archivedGames, username, { sinceDays }),
+    [archivedGames, username, sinceDays],
+  );
+  const [progress, setProgress] = useState({ pending: null, done: 0 });
+
+  useEffect(() => {
+    if (pending.length === 0) return undefined;
+    let index = 0;
+    let timer;
+    const step = () => {
+      tagMiddlegameMoves(pending.slice(index, index + TAG_BATCH));
+      index += TAG_BATCH;
+      setProgress({ pending, done: Math.min(index, pending.length) });
+      if (index < pending.length) timer = setTimeout(step, 0);
+    };
+    timer = setTimeout(step, 0);
+    return () => clearTimeout(timer);
+  }, [pending]);
+
+  const ready =
+    pending.length === 0 ||
+    (progress.pending === pending && progress.done >= pending.length);
+  const done = progress.pending === pending ? progress.done : 0;
+
+  const diagnosis = useMemo(
+    () =>
+      ready ? diagnoseMiddlegame(archivedGames, username, { sinceDays }) : null,
+    [ready, archivedGames, username, sinceDays],
+  );
+
+  if (!diagnosis) {
+    return (
+      <section className="rounded-lg border border-border bg-secondary/10 p-3 space-y-2">
+        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+          中局失誤診斷 · 第 {MIDDLEGAME_RANGE.from}–{MIDDLEGAME_RANGE.to} 步
+        </h3>
+        <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          正在分析失分步的戰術（{done} / {pending.length}）…
+          第一次比較久，之後會記住。
+        </p>
+        <div className="h-1.5 bg-white/5 rounded-full overflow-hidden">
+          <div
+            className="h-full rounded-full bg-primary transition-all"
+            style={{ width: `${percent(done, pending.length)}%` }}
+          />
+        </div>
+      </section>
+    );
+  }
+  if (diagnosis.games === 0) return null;
+  return <MiddlegameDiagnosisView diagnosis={diagnosis} />;
+};
+
+const MiddlegameDiagnosisView = ({ diagnosis }) => {
+  const {
+    games,
+    losingMoves,
+    causes,
+    clockedLosingMoves,
+    rushedLosingMoves,
+    themes,
+    phases,
+    verdict,
+  } = diagnosis;
+  const verdictCause = CAUSES.find((c) => c.id === verdict);
+  const calmClocked = clockedLosingMoves - causes.timePressure;
+  const worstRate = Math.max(1, ...phases.map((p) => p.rate ?? 0));
+
+  return (
+    <section className="rounded-lg border border-border bg-secondary/10 p-3 space-y-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+          中局失誤診斷 · 第 {MIDDLEGAME_RANGE.from}–{MIDDLEGAME_RANGE.to} 步
+        </h3>
+        <span className="text-[11px] text-muted-foreground">
+          {games} 局 · {losingMoves} 步失分
+        </span>
+      </div>
+
+      {/* Error rate by phase: is the middlegame really the weak spot? */}
+      <div className="space-y-1">
+        <p className="text-[11px] text-muted-foreground">
+          各階段失分率（不精確以上的步數 ÷ 自己走的步數）
+        </p>
+        {phases.map((p) => (
+          <div key={p.id} className="flex items-center gap-2 text-xs">
+            <span
+              className={`w-20 shrink-0 ${p.id === "middlegame" ? "text-foreground font-medium" : "text-muted-foreground"}`}
+            >
+              {p.label}
+            </span>
+            <div className="flex-1 h-1.5 bg-white/5 rounded-full overflow-hidden">
+              <div
+                className={`h-full rounded-full ${p.id === "middlegame" ? "bg-primary" : "bg-muted-foreground/50"}`}
+                style={{ width: `${((p.rate ?? 0) / worstRate) * 100}%` }}
+              />
+            </div>
+            <span className="w-24 text-right font-mono text-muted-foreground shrink-0">
+              {p.rate === null ? "—" : `${p.rate}%`}
+              <span className="text-[10px]"> / {p.moves} 步</span>
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {losingMoves < MIN_LOSING_MOVES ? (
+        <p className="text-sm text-muted-foreground">
+          這個區間第 {MIDDLEGAME_RANGE.from}–{MIDDLEGAME_RANGE.to} 步只有{" "}
+          {losingMoves} 步失分，樣本太少。換成「全部」或多匯入幾盤再看。
+        </p>
+      ) : (
+        <>
+          {/* Cause split */}
+          <div className="space-y-1.5">
+            <div className="flex h-2.5 rounded-full overflow-hidden bg-white/5">
+              {CAUSES.map((c) => (
+                <div
+                  key={c.id}
+                  className={c.color}
+                  style={{ width: `${percent(causes[c.id], losingMoves)}%` }}
+                  title={`${c.label} ${causes[c.id]} 步`}
+                />
+              ))}
+            </div>
+            {CAUSES.map((c) => (
+              <div key={c.id} className="flex items-center gap-2 text-xs">
+                <span className={`h-2 w-2 rounded-full shrink-0 ${c.color}`} />
+                <span className="text-foreground shrink-0">{c.label}</span>
+                <span className="flex-1 truncate text-[11px] text-muted-foreground">
+                  {c.hint}
+                </span>
+                <span className="font-mono text-foreground shrink-0">
+                  {c.id === "timePressure" && clockedLosingMoves === 0
+                    ? "—"
+                    : `${percent(causes[c.id], losingMoves)}%`}
+                </span>
+                <span className="w-10 text-right font-mono text-muted-foreground shrink-0">
+                  {causes[c.id]}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          {clockedLosingMoves === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              這些棋局沒有時鐘資料，無法判斷時間不足的部分。
+            </p>
+          ) : (
+            calmClocked > 0 && (
+              <p className="text-[11px] text-muted-foreground">
+                時間還夠的失分步中，有 {rushedLosingMoves} 步（
+                {percent(rushedLosingMoves, calmClocked)}%）是{" "}
+                {QUICK_MOVE_SECONDS} 秒內就下的。
+                {percent(rushedLosingMoves, calmClocked) >= 30 &&
+                  "下之前先花幾秒檢查對方的威脅，可以省掉不少失誤。"}
+              </p>
+            )
+          )}
+
+          {verdictCause && (
+            <p className="text-sm text-foreground rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
+              {verdictCause.advice}
+            </p>
+          )}
+
+          {themes.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] text-muted-foreground">
+                這一段最常出現的戰術主題
+              </p>
+              {themes.slice(0, 4).map((t) => (
+                <CategoryRow
+                  key={t.id}
+                  id={t.id}
+                  label={t.label}
+                  count={t.count}
+                  maxCount={themes[0].count}
+                />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+};
+
+// ── Endgame diagnosis ───────────────────────────────────────────────────
+const ENDGAME_VERDICTS = {
+  insufficient: null,
+  fine: "殘局目前不是主要的失分來源：結果大致符合進殘局時的評估。每週少量練習就好，主力時間留給中局。",
+  technique:
+    "殘局在失分，而且大多不是時間造成的：問題在技術。優先練下面失分最多的殘局類型，用「對引擎下完局面」的方式練，不要只解題。",
+  time: "殘局失分多半發生在時間不足的時候：先調整時間分配，在進殘局前留下至少 25% 的時間，比多學理論更有效。",
+};
+
+const ENDGAME_TYPE_ADVICE = {
+  pawn: "對王、關鍵格、外側通路兵；兌換進兵殘局前先算清楚",
+  rook: "車在通路兵後方、主動車、同側 3 對 3／4 對 3、Vancura",
+  minor: "好象對壞象、異色格象、馬對兵",
+  rookMinor: "主動出王、簡化成可贏的單一類型殘局",
+  queen: "長將防守、后掩護兵升變",
+  other: "簡化方向：領先時換子，落後時保留子力",
+};
+
+const LEAD_PHASES = {
+  before: { label: "進殘局前", color: "text-violet-400" },
+  endgame: { label: "殘局中", color: "text-orange-400" },
+  clock: { label: "超時", color: "text-sky-400" },
+  stalemate: { label: "被逼和", color: "text-sky-400" },
+  repetition: { label: "重複局面", color: "text-sky-400" },
+  drift: { label: "逐步流失", color: "text-muted-foreground" },
+};
+
+const RESULT_LABELS = { win: "勝", draw: "和", loss: "負" };
+
+const recordText = ({ win, draw, loss }) => `${win}勝 ${draw}和 ${loss}負`;
+
+const formatEval = (pawns) =>
+  `${pawns > 0 ? "+" : ""}${Math.round(pawns * 10) / 10}`;
+
+const EndgameDiagnosis = ({ games, username, sinceDays }) => {
+  const diagnosis = useMemo(
+    () => diagnoseEndgame(games, username, { sinceDays }),
+    [games, username, sinceDays],
+  );
+  if (diagnosis.games === 0) return null;
+  return <EndgameDiagnosisView diagnosis={diagnosis} />;
+};
+
+const EndgameDiagnosisView = ({ diagnosis }) => {
+  const {
+    games,
+    endgameGames,
+    endgameSharePct,
+    winningEntries,
+    balancedEntries,
+    losingEntries,
+    rates,
+    costly,
+    byType,
+    leadGames,
+    leadsLost,
+    verdict,
+  } = diagnosis;
+  const advice = ENDGAME_VERDICTS[verdict];
+  const worstRate = Math.max(
+    1,
+    rates.before.rate ?? 0,
+    rates.endgame.rate ?? 0,
+  );
+  const lostInEndgame = leadsLost.filter((l) => l.phase === "endgame").length;
+  const calmCostly = costly.clocked - costly.pressure;
+
+  return (
+    <section className="rounded-lg border border-border bg-secondary/10 p-3 space-y-3">
+      <div className="flex items-baseline justify-between gap-2">
+        <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+          殘局診斷
+        </h3>
+        <span className="text-[11px] text-muted-foreground">
+          {endgameGames} / {games} 局進入殘局（{endgameSharePct}%）
+        </span>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        殘局＝盤面上雙方合計不超過 {ENDGAME_MAX_PIECES}{" "}
+        個子（后、車、象、馬），例如車象對車馬、車對車。
+      </p>
+
+      {endgameGames < MIN_ENDGAME_GAMES ? (
+        <p className="text-sm text-muted-foreground">
+          只有 {endgameGames}{" "}
+          局下到殘局，樣本太少。換成「全部」或多匯入幾盤再看。
+        </p>
+      ) : (
+        <>
+          {/* Result against the eval when the endgame began */}
+          <div className="space-y-1">
+            <p className="text-[11px] text-muted-foreground">
+              進殘局時的評估 → 最後結果
+            </p>
+            {[
+              {
+                id: "winning",
+                label: `領先 +${WINNING_EVAL} 以上`,
+                entry: winningEntries,
+                note:
+                  winningEntries.games > 0 &&
+                  `贏下 ${winningEntries.convertedPct}%，丟了 ${winningEntries.pointsDropped} 分`,
+              },
+              {
+                id: "balanced",
+                label: "均勢",
+                entry: balancedEntries,
+                note: null,
+              },
+              {
+                id: "losing",
+                label: `落後 −${WINNING_EVAL} 以上`,
+                entry: losingEntries,
+                note:
+                  losingEntries.games > 0 && `守住 ${losingEntries.savedPct}%`,
+              },
+            ].map(({ id, label, entry, note }) => (
+              <div key={id} className="flex items-center gap-2 text-xs">
+                <span className="w-24 shrink-0 text-foreground">{label}</span>
+                <span className="w-10 shrink-0 font-mono text-muted-foreground">
+                  {entry.games} 局
+                </span>
+                <span className="flex-1 font-mono text-muted-foreground">
+                  {entry.games > 0 ? recordText(entry.record) : "—"}
+                </span>
+                {note && (
+                  <span className="shrink-0 text-[11px] text-foreground">
+                    {note}
+                  </span>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {/* Costly-move rate before vs in the endgame */}
+          <div className="space-y-1">
+            <p className="text-[11px] text-muted-foreground">
+              代價步比率（勝率掉 12 點以上的步數 ÷ 自己走的步數，只算 ±
+              {CONTESTED_EVAL} 以內、勝負未定的局面）
+            </p>
+            {[
+              { id: "before", label: "第 11 步到殘局前", r: rates.before },
+              { id: "endgame", label: "殘局", r: rates.endgame },
+            ].map(({ id, label, r }) => (
+              <div key={id} className="flex items-center gap-2 text-xs">
+                <span
+                  className={`w-28 shrink-0 ${id === "endgame" ? "text-foreground font-medium" : "text-muted-foreground"}`}
+                >
+                  {label}
+                </span>
+                <div className="flex-1 h-1.5 bg-white/5 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full ${id === "endgame" ? "bg-primary" : "bg-muted-foreground/50"}`}
+                    style={{ width: `${((r.rate ?? 0) / worstRate) * 100}%` }}
+                  />
+                </div>
+                <span className="w-24 text-right font-mono text-muted-foreground shrink-0">
+                  {r.rate === null ? "—" : `${r.rate}%`}
+                  <span className="text-[10px]"> / {r.moves} 步</span>
+                </span>
+              </div>
+            ))}
+            {costly.total > 0 &&
+              (costly.clocked === 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  這些棋局沒有時鐘資料，無法判斷殘局失分和時間的關係。
+                </p>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  殘局 {costly.clocked} 步代價步中，{costly.pressure}{" "}
+                  步在時間不足時下
+                  {calmCostly > 0 &&
+                    `；時間還夠的 ${calmCostly} 步裡，${costly.rushed} 步是 ${ENDGAME_QUICK_SECONDS} 秒內下的`}
+                  。
+                </p>
+              ))}
+          </div>
+
+          {advice && (
+            <p className="text-sm text-foreground rounded-md border border-primary/30 bg-primary/5 px-3 py-2">
+              {advice}
+              {verdict === "fine" &&
+                costly.clocked >= 3 &&
+                costly.pressure * 2 >= costly.clocked &&
+                "不過殘局的代價步多半在時間不足時發生，進殘局前要留時間。"}
+            </p>
+          )}
+
+          {/* By endgame type */}
+          <div className="space-y-1">
+            <p className="text-[11px] text-muted-foreground">
+              依殘局類型（一局會依序經過幾種類型，每種都算一次）
+            </p>
+            {byType.map((t) => (
+              <div key={t.id} className="text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="w-20 shrink-0 text-foreground">
+                    {t.label}
+                  </span>
+                  <span className="w-10 shrink-0 font-mono text-muted-foreground">
+                    {t.games} 局
+                  </span>
+                  <span className="flex-1 font-mono text-muted-foreground">
+                    {recordText(t.record)}
+                  </span>
+                  <span className="shrink-0 font-mono text-muted-foreground">
+                    代價步 {t.costly}
+                  </span>
+                </div>
+                {verdict === "technique" && t.costly > 0 && (
+                  <p className="pl-[5.5rem] text-[11px] text-muted-foreground">
+                    練：{ENDGAME_TYPE_ADVICE[t.id]}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* +2 leads that were not won */}
+      {leadGames > 0 && (
+        <div className="space-y-1">
+          <p className="text-[11px] text-muted-foreground">
+            曾領先 +{WINNING_EVAL} 以上的 {leadGames} 局中，{leadsLost.length}{" "}
+            局沒贏
+            {leadsLost.length > 0 && `，其中 ${lostInEndgame} 局是在殘局丟掉的`}
+          </p>
+          {leadsLost.slice(0, 8).map((l) => {
+            const phase = LEAD_PHASES[l.phase];
+            return (
+              <div
+                key={l.gameId ?? `${l.date.getTime()}-${l.opponent}`}
+                className="flex items-center gap-2 px-2 py-1 rounded-md bg-secondary/30 text-xs"
+              >
+                <span className="text-muted-foreground shrink-0">
+                  {l.date.toLocaleDateString()}
+                </span>
+                <span className="flex-1 truncate text-foreground">
+                  vs {l.opponent}（{l.side === "w" ? "白" : "黑"}）·{" "}
+                  {RESULT_LABELS[l.result]}
+                </span>
+                <span className={`shrink-0 ${phase.color}`}>{phase.label}</span>
+                <span className="w-32 text-right font-mono text-muted-foreground shrink-0">
+                  {l.moveNum
+                    ? `${l.moveNum}${l.side === "w" ? "." : "…"} ${l.san} ${formatEval(l.evalBefore)}→${formatEval(l.evalAfter)}`
+                    : `最高 ${formatEval(l.peakEval)}`}
+                  {l.pressure && " ⏱"}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
+  );
+};
 
 // ── One row of the time-control comparison ──────────────────────────────
 const TimeClassRow = ({ row }) => (
@@ -589,10 +1096,23 @@ export default function WeaknessDashboardDialog({
                     ))}
                   </div>
                   <p className="text-[11px] text-muted-foreground">
-                    「時間不足時」＝剩不到 10% 基本時間（至少 30 秒）時犯的失誤。快棋的失誤很多是時間造成的，找真正的弱點以快速／慢棋為主。
+                    「時間不足時」＝剩不到 10% 基本時間（至少 30
+                    秒）時犯的失誤。快棋的失誤很多是時間造成的，找真正的弱點以快速／慢棋為主。
                   </p>
                 </section>
               )}
+
+              <MiddlegameDiagnosis
+                games={scopedGames}
+                username={username}
+                sinceDays={sinceDays}
+              />
+
+              <EndgameDiagnosis
+                games={scopedGames}
+                username={username}
+                sinceDays={sinceDays}
+              />
 
               {/* Today's Focus */}
               {focus && (
