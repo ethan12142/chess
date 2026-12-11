@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { THEME_LABELS } from "@/lib/middlegame-diagnosis";
 import {
   aggregateMistakeCategories,
   buildDailyFocus,
@@ -285,7 +286,16 @@ describe("lichessTrainingUrl", () => {
     expect(lichessTrainingUrl("missed-mate")).toBe(
       "https://lichess.org/training/mate",
     );
+    expect(lichessTrainingUrl("missed-material")).toBe(
+      "https://lichess.org/training/hangingPiece",
+    );
     expect(lichessTrainingUrl("unclassified")).toBeNull();
+  });
+
+  it("links every tactical theme the middlegame diagnosis can show", () => {
+    for (const id of Object.keys(THEME_LABELS)) {
+      expect(lichessTrainingUrl(id), id).not.toBeNull();
+    }
   });
 });
 
