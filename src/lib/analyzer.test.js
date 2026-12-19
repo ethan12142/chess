@@ -97,3 +97,25 @@ describe("analyzeFullGame — checkmate", () => {
     expect(report.white.accuracy).toBeGreaterThan(90);
   });
 });
+
+describe("analyzeFullGame — set-up start position", () => {
+  it("analyzes from the given position, Black to move first", async () => {
+    const start = new Chess();
+    start.move("e4");
+    const startFen = start.fen();
+    engineScores.set(startFen, cp(-30));
+    const history = ["e5", "Nf3", "Qh4"].map((san, index) => {
+      const move = start.move(san);
+      engineScores.set(start.fen(), [cp(30), cp(-30), cp(900)][index]);
+      return { san, fen: start.fen(), from: move.from, to: move.to };
+    });
+    const report = await analyzeFullGame(history, 1, null, { startFen });
+    expect(report.moveSummary.map((m) => [m.side, m.moveNum])).toEqual([
+      ["b", 1],
+      ["w", 2],
+      ["b", 2],
+    ]);
+    expect(report.moveSummary[0].preFen).toBe(startFen);
+    expect(report.moveSummary[2].quality).toBe("Blunder");
+  });
+});

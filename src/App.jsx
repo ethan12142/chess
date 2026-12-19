@@ -29,7 +29,12 @@ import useDarkMode from "@/hooks/use-dark-mode";
 import useEngineCoach from "@/hooks/use-engine-coach";
 import useSparring from "@/hooks/use-sparring";
 import { migrateMoveHistory } from "@/lib/chess-helpers";
-import { buildCoachedRecord, gameUpToFen } from "@/lib/coached-game";
+import {
+  archiveKeyOf,
+  buildCoachedRecord,
+  gameUpToFen,
+  shouldAutoArchive,
+} from "@/lib/coached-game";
 import { startPlyBefore } from "@/lib/critical-moment";
 import { autoSave, loadAutoSave, upsertGame } from "@/lib/db";
 import { getBestMove } from "@/lib/engine";
@@ -42,6 +47,7 @@ import {
   StockfishEngine,
 } from "@/lib/stockfish";
 import { toQuiz } from "@/lib/tactics-notebook";
+import useGameArchiveStore from "@/store/use-game-archive-store";
 import useProfileStore from "@/store/use-profile-store";
 import useTacticsNotebookStore from "@/store/use-tactics-notebook-store";
 
@@ -1408,7 +1414,20 @@ const App = () => {
         (m) => m.moveNum === card.moveNum && m.side === card.side,
       );
       const g = new Chess();
-      if (mistakePly >= 0 && record.moveHistory?.length >= mistakePly) {
+      if (Array.isArray(card.line)) {
+        // A coached-play card: its position may be off the archived main
+        // line (the move was taken back), so replay the line it was in.
+        try {
+          for (const san of card.line.slice(
+            0,
+            startPlyBefore(card.line.length),
+          )) {
+            g.move(san);
+          }
+        } catch {
+          g.load(card.preFen);
+        }
+      } else if (mistakePly >= 0 && record.moveHistory?.length >= mistakePly) {
         for (const m of record.moveHistory.slice(
           0,
           startPlyBefore(mistakePly),
@@ -1504,9 +1523,38 @@ const App = () => {
   const coachedSessionReference = useRef(null);
   const coachedSaveTimerReference = useRef(null);
   const sparringLog = sparring.log;
+
+  // ── Coached play: file each finished game in the Game Archive ───────────
+  // When a coached game ends — mate or draw, a New Game, or coached play
+  // switched off — it's analyzed in the background (on its own engine) and
+  // archived with every logged mistake, taken back or not, so they count
+  // toward the Weakness Dashboard and the Tactics Notebook. Jobs run one at
+  // a time; the same state of a game is never archived twice.
+  const latestCoachedRecordReference = useRef(null);
+  const coachedArchiveQueueReference = useRef(Promise.resolve());
+  const coachedArchivedKeysReference = useRef(new Map()); // record id → key
+  const archiveCoachedInBackground = useCallback((record) => {
+    if (!shouldAutoArchive(record)) return;
+    const key = archiveKeyOf(record);
+    const archivedKeys = coachedArchivedKeysReference.current;
+    if (archivedKeys.get(record.id) === key) return;
+    archivedKeys.set(record.id, key);
+    coachedArchiveQueueReference.current = coachedArchiveQueueReference.current
+      .then(() => useGameArchiveStore.getState().archiveCoachedGame(record))
+      .catch((error) => {
+        archivedKeys.delete(record.id);
+        console.error("Coached game archive failed:", error);
+      });
+  }, []);
+
   useEffect(() => {
     if (!sparringOn || sparringLog.length === 0) {
+      // The coached game just ended (reset, New Game, coached play off).
+      if (coachedSessionReference.current) {
+        archiveCoachedInBackground(latestCoachedRecordReference.current);
+      }
       coachedSessionReference.current = null;
+      latestCoachedRecordReference.current = null;
       return;
     }
     coachedSessionReference.current ??= {
@@ -1531,6 +1579,7 @@ const App = () => {
       black: playerNames.b.name,
       profileId: useProfileStore.getState().activeProfileId ?? null,
     });
+    latestCoachedRecordReference.current = record;
     clearTimeout(coachedSaveTimerReference.current);
     coachedSaveTimerReference.current = setTimeout(() => {
       upsertGame(record).catch((error) =>
@@ -1538,6 +1587,15 @@ const App = () => {
       );
     }, 800);
   }, [sparringOn, sparringLog, moveHistory]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The game ended on the board (mate, stalemate, draw). Runs after the
+  // save effect above, so the record already has the final move.
+  const sparringPhase = sparring.phase;
+  useEffect(() => {
+    if (sparringOn && sparringPhase === "over") {
+      archiveCoachedInBackground(latestCoachedRecordReference.current);
+    }
+  }, [sparringOn, sparringPhase, moveHistory, archiveCoachedInBackground]);
 
   // ── Render ───────────────────────────────────────────────────────────────
   return (

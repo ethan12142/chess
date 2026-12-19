@@ -13,8 +13,9 @@ import { tagGame } from "./mistake-tagger";
  * Build a moveHistory + analyzed archive record from PGN text.
  * @param {string} pgnText
  * @param {(done: number, total: number) => void} [onProgress]
- * @param {{sourceId?: string, source?: string}} [meta] external-id metadata
- *   to attach (e.g. a Chess.com game URL) — omit for manually pasted PGN.
+ * @param {{sourceId?: string, source?: string, engine?: object}} [meta]
+ *   external-id metadata to attach (e.g. a Chess.com game URL) — omit for
+ *   manually pasted PGN — and optionally a dedicated engine to analyze with.
  */
 export const buildRecordFromPgn = async (pgnText, onProgress, meta = {}) => {
   const game = new Chess();
@@ -42,7 +43,10 @@ export const buildRecordFromPgn = async (pgnText, onProgress, meta = {}) => {
   }
 
   const depth = getAnalysisDepth();
-  const report = await analyzeFullGame(moveHistory, depth, onProgress);
+  const report = await analyzeFullGame(moveHistory, depth, onProgress, {
+    engine: meta.engine,
+    startFen: hist[0]?.before,
+  });
   if (!report) {
     throw new Error("分析失敗，請再試一次。");
   }

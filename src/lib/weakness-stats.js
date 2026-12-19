@@ -94,7 +94,12 @@ export const aggregateMistakeCategories = (
     if (!side) continue;
     if (!withinWindow(gameDate(game), sinceDays)) continue;
 
-    for (const move of game.analysis?.moveSummary || []) {
+    // Coached games also carry the mistakes that were taken back (and so
+    // aren't on the analyzed main line) — see coached-mistakes.js.
+    for (const move of [
+      ...(game.analysis?.moveSummary || []),
+      ...(game.coachedMistakes || []),
+    ]) {
       if (move.side !== side || !move.isError) continue;
       for (const category of move.categories || []) {
         const existing = counts.get(category.id);
@@ -427,3 +432,17 @@ export const lichessTrainingUrl = (categoryId) => {
     LICHESS_TRAINING_THEMES[CATEGORY_TO_PUZZLE_THEME[categoryId]];
   return theme ? `https://lichess.org/training/${theme}` : null;
 };
+
+/** Was this archived game played in coached play (陪練)? */
+export const isCoachedGame = (game) => game?.source === "coached";
+
+/**
+ * The archive with or without coached-play games — self-played games
+ * shouldn't skew real-game results unless the player wants them counted.
+ * @param {object[]} archivedGames
+ * @param {boolean} includeCoached
+ */
+export const withCoachedGames = (archivedGames, includeCoached) =>
+  includeCoached
+    ? archivedGames
+    : archivedGames.filter((game) => !isCoachedGame(game));

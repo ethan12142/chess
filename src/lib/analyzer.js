@@ -148,18 +148,25 @@ const STARTING_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
  * Analyze every position in a completed game.
  * @param {Array<{san,fen,from,to}>} moveHistory list of moves with SAN, resulting FEN, and from/to squares
  * @param {number} [depth] Stockfish depth per position
+ * @param {Function} [onProgress] (done, total) after each position
+ * @param {{ engine?: object, startFen?: string }} [options] a dedicated
+ *   engine to use instead of the shared one, and the position the game
+ *   started from (a set-up position; default the initial one)
  */
 export const analyzeFullGame = async (
   moveHistory,
   depth = 10,
   onProgress = null,
+  { engine = null, startFen = STARTING_FEN } = {},
 ) => {
   if (!moveHistory || moveHistory.length < 2) return null;
 
-  const sf = getStockfishEngine();
+  // A caller analyzing in the background passes its own engine, so it
+  // never aborts the shared one's searches (opponent moves, live coach).
+  const sf = engine ?? getStockfishEngine();
 
   // Positions to analyze: starting FEN + FEN after each move
-  const fens = [STARTING_FEN, ...moveHistory.map((m) => m.fen)];
+  const fens = [startFen, ...moveHistory.map((m) => m.fen)];
   const total = fens.length;
 
   // Analyze each FEN sequentially (engine is single-threaded)
@@ -186,7 +193,7 @@ export const analyzeFullGame = async (
           startResult.scoreCp,
           startResult.isMate,
           startResult.mateIn,
-          "w",
+          startFen.split(" ")[1],
         ) / 100,
       )
     : 0;
@@ -194,8 +201,10 @@ export const analyzeFullGame = async (
 
   for (let index = 0; index < moveHistory.length; index++) {
     const { san, fen, from, to } = moveHistory[index];
-    const side = index % 2 === 0 ? "w" : "b";
     const preFen = fens[index];
+    // From the position, not the ply: a set-up game may start with Black.
+    const [, side, , , , fullMove] = preFen.split(" ");
+    const moveNumber = Number(fullMove) || Math.floor(index / 2) + 1;
     const preTurn = side; // the player who just moved was side-to-move at preFen
     const postTurn = side === "w" ? "b" : "w";
 
@@ -259,7 +268,7 @@ export const analyzeFullGame = async (
 
     evalHistory.push({
       moveIndex: index + 1,
-      label: `${Math.floor(index / 2) + 1}${side === "w" ? "." : "..."} ${san}`,
+      label: `${moveNumber}${side === "w" ? "." : "..."} ${san}`,
       score: evalScore,
       side,
     });
@@ -271,7 +280,7 @@ export const analyzeFullGame = async (
       from,
       to,
       side,
-      moveNum: Math.floor(index / 2) + 1, // 1-based full move number
+      moveNum: moveNumber, // 1-based full move number
       quality: quality.label,
       qualityEmoji: quality.emoji,
       qualityColor: quality.color,

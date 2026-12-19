@@ -216,3 +216,77 @@ describe("extractTacticCards — opponent's last move", () => {
     expect(toQuiz(card).lastMove.label).toBe("1. e4");
   });
 });
+
+describe("extractTacticCards — coached-play mistakes", () => {
+  const coached = (overrides = {}) => ({
+    side: "w",
+    moveNum: 2,
+    san: "Qg4",
+    uci: "d1g4",
+    isError: true,
+    verdict: "blunder",
+    categories: [{ id: "hanging-piece", label: "hung the queen" }],
+    bestPv: ["e4d5"],
+    bestSan: "exd5",
+    refutationPv: ["c8g4"],
+    preFen: "rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2",
+    fen: "rnbqkbnr/ppp1pppp/8/3p4/4P1Q1/8/PPPP1PPP/RNB1KBNR b KQkq - 1 2",
+    retried: true,
+    answerRevealed: false,
+    thoughts: "想把后出動",
+    line: ["e4", "d5"],
+    lastMove: { san: "d5", from: "d7", to: "d5", label: "1... d5" },
+    ...overrides,
+  });
+  const game = (coachedMistakes) => ({
+    id: "c1",
+    source: "coached",
+    headers: { White: "Kid123", Black: "對手（自己下）" },
+    analysis: { moveSummary: [] },
+    coachedMistakes,
+  });
+
+  it("turns a taken-back blunder into a card with its coached context", () => {
+    const [card] = extractTacticCards(game([coached()]), ["kid123"]);
+    expect(card).toMatchObject({
+      id: "c1-coached-2w-d1g4",
+      puzzleTheme: "hanging",
+      difficulty: "hard",
+      bestUci: "e4d5",
+      refutationSan: ["Bxg4"],
+      line: ["e4", "d5"],
+      coached: { verdict: "blunder", retried: true, answerRevealed: false },
+    });
+    expect(card.opponentLastMove.san).toBe("d5");
+    expect(toQuiz(card).difficulty).toBe("hard");
+  });
+
+  it("files untyped mistakes and revealed answers under the coached theme", () => {
+    const cards = extractTacticCards(
+      game([
+        coached({
+          verdict: "inaccuracy",
+          categories: [{ id: "unclassified", label: "?" }],
+        }),
+        coached({
+          uci: "e4d5",
+          san: "exd5",
+          isError: false,
+          verdict: "best",
+          answerRevealed: true,
+          categories: [{ id: "needed-answer", label: "看了答案" }],
+        }),
+      ]),
+      ["kid123"],
+    );
+    expect(cards.map((c) => c.puzzleTheme)).toEqual(["coached", "coached"]);
+    expect(cards.map((c) => c.difficulty)).toEqual(["medium", "medium"]);
+    expect(cards[1].refutationSan).toEqual([]);
+  });
+
+  it("ignores the other side's coached entries", () => {
+    expect(
+      extractTacticCards(game([coached({ side: "b" })]), ["kid123"]),
+    ).toEqual([]);
+  });
+});

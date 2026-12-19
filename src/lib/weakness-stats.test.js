@@ -7,6 +7,7 @@ import {
   buildParentWeeklySummary,
   gameDate,
   gamesInTimeClass,
+  isCoachedGame,
   lichessTrainingUrl,
   mySideForGame,
   recentGamesForPlayer,
@@ -14,6 +15,7 @@ import {
   studentSummary,
   timeClassBreakdown,
   weeklyTrend,
+  withCoachedGames,
 } from "@/lib/weakness-stats";
 
 const daysAgo = (n) => {
@@ -347,5 +349,42 @@ describe("time-control split", () => {
       errorsPerGame: 1,
       timePressureErrors: null,
     });
+  });
+});
+
+describe("coached-play games", () => {
+  const coachedGame = () => ({
+    ...makeGame({ date: daysAgo(1) }),
+    source: "coached",
+    coachedMistakes: [
+      {
+        side: "w",
+        isError: true,
+        categories: [{ id: "missed-fork", label: "fork" }],
+      },
+      {
+        side: "w",
+        isError: false,
+        categories: [{ id: "needed-answer", label: "answer" }],
+      },
+      {
+        side: "b",
+        isError: true,
+        categories: [{ id: "missed-pin", label: "pin" }],
+      },
+    ],
+  });
+
+  it("counts the player's taken-back mistakes, not revealed answers", () => {
+    const counts = aggregateMistakeCategories([coachedGame()], "Kiddo");
+    expect(counts).toEqual([{ id: "missed-fork", label: "fork", count: 1 }]);
+  });
+
+  it("drops coached games when they're not wanted", () => {
+    const real = makeGame({ date: daysAgo(1) });
+    const games = [real, coachedGame()];
+    expect(withCoachedGames(games, true)).toHaveLength(2);
+    expect(withCoachedGames(games, false)).toEqual([real]);
+    expect(games.filter(isCoachedGame)).toHaveLength(1);
   });
 });
