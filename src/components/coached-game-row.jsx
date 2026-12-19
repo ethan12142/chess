@@ -13,10 +13,8 @@ import { useState } from "react";
 
 import { LogRow } from "@/components/sparring-panel";
 import { Button } from "@/components/ui/button";
-import { archivePgnFor, isNotable, summarizeLog } from "@/lib/coached-game";
-import { buildRecordFromPgn } from "@/lib/pgn-import";
+import { isArchiveStale, isNotable, summarizeLog } from "@/lib/coached-game";
 import useGameArchiveStore from "@/store/use-game-archive-store";
-import useProfileStore from "@/store/use-profile-store";
 
 const formatDate = (ts) =>
   new Date(ts).toLocaleString(undefined, {
@@ -55,13 +53,10 @@ export default function CoachedGameRow({
   const [archiving, setArchiving] = useState(null); // progress % while analyzing
   const [archiveError, setArchiveError] = useState("");
   const allArchivedGames = useGameArchiveStore((s) => s.allArchivedGames);
-  const importGame = useGameArchiveStore((s) => s.importGame);
-  const updateArchivedGame = useGameArchiveStore((s) => s.updateArchivedGame);
+  const archiveCoachedGame = useGameArchiveStore((s) => s.archiveCoachedGame);
   const archived = allArchivedGames.find((a) => a.sourceId === game.id);
   // The coached game went on after it was archived: offer to refresh it.
-  const archiveStale =
-    archived &&
-    (archived.moveHistory?.length ?? 0) !== (game.moveHistory?.length ?? 0);
+  const archiveStale = isArchiveStale(game, archived);
   const log = game.coached?.log ?? [];
   const summary = game.coached?.summary ?? summarizeLog(log);
   const notable = log.filter(isNotable);
@@ -79,28 +74,16 @@ export default function CoachedGameRow({
   };
 
   // Run the full-game Stockfish analysis and file it in the Game Archive,
-  // with the coached side named after the student's account so it counts
-  // toward the weakness stats and the Tactics Notebook.
+  // with every logged mistake (taken back or not) kept alongside, so it
+  // counts toward the weakness stats and the Tactics Notebook.
   const handleArchive = async () => {
     setArchiveError("");
     setArchiving(0);
     try {
-      const profile = useProfileStore.getState().activeProfile();
-      const myName = profile?.accounts?.[0]?.username || profile?.name || null;
-      const built = await buildRecordFromPgn(
-        archivePgnFor(game, myName),
-        (done, total) => setArchiving(Math.round((done / total) * 100)),
-        { source: "coached", sourceId: game.id },
-      );
-      const record = { ...built, name: game.name };
-      await (archived
-        ? updateArchivedGame({
-            ...record,
-            id: archived.id,
-            createdAt: archived.createdAt,
-            profileId: archived.profileId,
-          })
-        : importGame(record));
+      await archiveCoachedGame(game, {
+        onProgress: (done, total) =>
+          setArchiving(Math.round((done / total) * 100)),
+      });
     } catch (error) {
       setArchiveError(error.message || "加入 Game Archive 失敗");
     } finally {
@@ -168,8 +151,8 @@ export default function CoachedGameRow({
             className="h-7 px-2 text-xs gap-1 text-muted-foreground"
             title={
               archived && !archiveStale
-                ? "已在 Game Archive（會算進弱點統計和 Tactics Notebook）"
-                : "用 Stockfish 分析整盤並加入 Game Archive，算進弱點統計和 Tactics Notebook"
+                ? "已在 Game Archive（連悔棋前的錯著都會算進弱點統計和 Tactics Notebook）"
+                : "用 Stockfish 分析整盤並加入 Game Archive；悔棋前的錯著和看答案的局面也會一起算進弱點統計和 Tactics Notebook（對局結束時會自動加入）"
             }
           >
             {archiving !== null ? (

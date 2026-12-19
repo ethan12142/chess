@@ -116,7 +116,7 @@ export const extractTacticCards = (game, usernames = []) => {
     };
   };
 
-  return moveSummary
+  const mainLineCards = moveSummary
     .map((m, index) => ({ m, index }))
     .filter(({ m }) => m.side === mySide)
     .filter(({ m }) => m.isError && m.categories?.length && m.bestPv?.[0])
@@ -155,7 +155,64 @@ export const extractTacticCards = (game, usernames = []) => {
       };
     })
     .filter(Boolean);
+
+  return [...mainLineCards, ...coachedCards(game, mySide, label)];
 };
+
+/** Puzzle theme for coached moments with no clean tactic match. */
+export const COACHED_THEME = "coached";
+
+/**
+ * Cards for a coached (陪練) game's logged mistakes that aren't on its main
+ * line — taken back, or not flagged by the full-game analysis — and for
+ * positions where the student had to look at the answer.
+ */
+const coachedCards = (game, mySide, label) =>
+  (game.coachedMistakes ?? [])
+    .filter((m) => m.side === mySide && m.bestPv?.[0] && m.categories?.length)
+    .map((m) => {
+      const top = m.categories[0];
+      const themed = m.categories.find((c) => CATEGORY_TO_PUZZLE_THEME[c.id]);
+      const createdAt = Date.now();
+      return {
+        id: `${game.id}-coached-${m.moveNum}${m.side}-${m.uci}`,
+        gameId: game.id,
+        profileId: game.profileId ?? null,
+        gameLabel: label,
+        moveNum: m.moveNum,
+        side: m.side,
+        preFen: m.preFen,
+        playedSan: m.san,
+        bestSan: m.bestSan,
+        bestUci: m.bestPv[0],
+        refutationSan: m.isError
+          ? pvToSan(m.fen, m.refutationPv).slice(0, 4)
+          : [],
+        categoryId: top.id,
+        categoryLabel: top.label,
+        puzzleTheme: themed
+          ? CATEGORY_TO_PUZZLE_THEME[themed.id]
+          : COACHED_THEME,
+        cpLost: null,
+        difficulty: m.verdict === "blunder" ? "hard" : "medium",
+        opponentLastMove: m.lastMove ?? null,
+        timeClass: null,
+        timeControl: null,
+        timePressure: null,
+        // Where it came from in coached play, shown on the card.
+        coached: {
+          verdict: m.verdict,
+          retried: m.retried,
+          answerRevealed: m.answerRevealed,
+          thoughts: m.thoughts,
+        },
+        // The moves to this position, for sparring from it again (it may
+        // be off the archived main line).
+        line: m.line,
+        createdAt,
+        ...initialScheduleState(createdAt),
+      };
+    });
 
 /**
  * Extract tactic cards across every archived game.
@@ -181,7 +238,7 @@ export const toQuiz = (card) => ({
   fen: card.preFen,
   solution: [card.bestUci],
   theme: card.puzzleTheme,
-  difficulty: difficultyForCpLost(card.cpLost),
+  difficulty: card.difficulty ?? difficultyForCpLost(card.cpLost),
   description: card.categoryLabel,
   // Extra fields (ignored by the static-catalog puzzle path, only present
   // for Tactics Notebook quizzes) — let puzzle-mode.jsx show what was

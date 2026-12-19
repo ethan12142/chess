@@ -3,3 +3,6 @@ dist
 .env
 dist/index.html
 *.local
+
+# macOS Finder metadata
+.DS_Store

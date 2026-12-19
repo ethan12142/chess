@@ -325,3 +325,38 @@ export const archivePgnFor = (record, myName) => {
   game.setHeader("Result", gameResult(game));
   return game.pgn();
 };
+
+/**
+ * Has the coached game gone on (or been retried) since it was archived?
+ * @param {object} record a coached record (buildCoachedRecord)
+ * @param {object|undefined} archived its Game Archive copy
+ */
+export const isArchiveStale = (record, archived) =>
+  Boolean(archived) &&
+  ((archived.moveHistory?.length ?? 0) !== (record.moveHistory?.length ?? 0) ||
+    (archived.coachedLogLength ?? 0) !== (record.coached?.log?.length ?? 0));
+
+// Shorter games are only worth filing if something went wrong in them.
+const AUTO_ARCHIVE_MIN_PLIES = 10;
+
+/**
+ * Should a finished coached game be filed in the Game Archive on its own?
+ * Yes once it's long enough to say something about the player, or when the
+ * coach logged a mistake or a revealed answer (the full analysis needs at
+ * least two moves either way).
+ * @param {object} record a coached record (buildCoachedRecord)
+ */
+export const shouldAutoArchive = (record) => {
+  const plies = record?.moveHistory?.length ?? 0;
+  if (plies < 2) return false;
+  if (plies >= AUTO_ARCHIVE_MIN_PLIES) return true;
+  return (record.coached?.log ?? []).some(
+    (m) =>
+      ["inaccuracy", "mistake", "blunder"].includes(m.verdict) ||
+      (m.hintsUsed ?? 0) >= 3,
+  );
+};
+
+/** What an archived copy reflects: changes when the game goes on or is retried. */
+export const archiveKeyOf = (record) =>
+  `${record.moveHistory?.length ?? 0}:${record.coached?.log?.length ?? 0}`;

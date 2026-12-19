@@ -12,9 +12,49 @@ const THEME_LABELS = {
   skewer: "🗡️ 串子 Skewer",
   hanging: "🪝 白吃 Hanging",
   checkmate: "♟ 將殺 Mate",
+  coached: "🎯 陪練其他 Coached",
 };
 
-const THEME_ORDER = ["fork", "pin", "skewer", "hanging", "checkmate"];
+const THEME_ORDER = [
+  "fork",
+  "pin",
+  "skewer",
+  "hanging",
+  "checkmate",
+  "coached",
+];
+
+const VERDICT_TEXT = {
+  inaccuracy: "不精確",
+  mistake: "失誤",
+  blunder: "大失誤",
+};
+
+// Where a coached-play card came from: the verdict, a take-back, a revealed
+// answer — and what the player was thinking at the time.
+const CoachedChips = ({ coached }) => (
+  <>
+    <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+      陪練{coached.verdict ? ` · ${VERDICT_TEXT[coached.verdict]}` : ""}
+    </span>
+    {coached.retried && (
+      <span
+        className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-secondary text-muted-foreground border border-border"
+        title="這步當時悔棋重下了，不在棋譜主線上"
+      >
+        悔棋前
+      </span>
+    )}
+    {coached.answerRevealed && (
+      <span
+        className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30"
+        title="當時看了答案才下"
+      >
+        看答案
+      </span>
+    )}
+  </>
+);
 
 // ── Single tactic card row ───────────────────────────────────────────────────
 const TacticCardRow = ({ card, onPractice, onSpar, onDelete }) => (
@@ -29,7 +69,17 @@ const TacticCardRow = ({ card, onPractice, onSpar, onDelete }) => (
         )}
       </div>
       <div className="text-xs text-muted-foreground mt-0.5 flex items-center gap-1.5 min-w-0">
-        <span className="truncate">{card.categoryLabel}</span>
+        {card.coached && <CoachedChips coached={card.coached} />}
+        <span
+          className="truncate"
+          title={
+            card.coached?.thoughts
+              ? `當時的想法：「${card.coached.thoughts}」`
+              : undefined
+          }
+        >
+          {card.categoryLabel}
+        </span>
         {card.timeClass && (
           <span className="shrink-0">
             · {TIME_CLASS_LABELS[card.timeClass]}

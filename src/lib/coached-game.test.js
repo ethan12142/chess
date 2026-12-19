@@ -2,13 +2,16 @@ import { Chess } from "chess.js";
 import { describe, expect, it } from "vitest";
 
 import {
+  archiveKeyOf,
   archivePgnFor,
   buildAnnotatedPgn,
   buildCoachedRecord,
   gameResult,
   gameUpToFen,
+  isArchiveStale,
   isNotable,
   momentComment,
+  shouldAutoArchive,
   summarizeLog,
 } from "@/lib/coached-game";
 
@@ -191,7 +194,9 @@ describe("buildAnnotatedPgn after undoing several moves", () => {
 
   it("keeps the abandoned line as a variation where it branched off", () => {
     const pgn = buildAnnotatedPgn({ game, log });
-    expect(pgn).toMatch(/2\. Nf3 \{[^}]*\} \(2\. Bc4 \{[^}]*\} 2\.\.\. Nf6 3\. d3\?! \{[^}]*\}\) 2\.\.\. Nc6/);
+    expect(pgn).toMatch(
+      /2\. Nf3 \{[^}]*\} \(2\. Bc4 \{[^}]*\} 2\.\.\. Nf6 3\. d3\?! \{[^}]*\}\) 2\.\.\. Nc6/,
+    );
     const reloaded = new Chess();
     reloaded.loadPgn(pgn);
     expect(reloaded.history()).toEqual(["e4", "e5", "Nf3", "Nc6"]);
@@ -268,5 +273,39 @@ describe("gameUpToFen", () => {
     const upTo = gameUpToFen(playGame().pgn(), fen);
     expect(upTo.fen()).toBe(fen);
     expect(upTo.history()).toEqual([]);
+  });
+});
+
+describe("shouldAutoArchive / isArchiveStale / archiveKeyOf", () => {
+  const record = (plies, log = []) => ({
+    moveHistory: Array.from({ length: plies }, () => ({})),
+    coached: { log },
+  });
+
+  it("archives long games, and short ones only when something went wrong", () => {
+    expect(shouldAutoArchive(record(12))).toBe(true);
+    expect(shouldAutoArchive(record(4))).toBe(false);
+    expect(shouldAutoArchive(record(4, [{ verdict: "inaccuracy" }]))).toBe(
+      true,
+    );
+    expect(
+      shouldAutoArchive(record(4, [{ verdict: "good", hintsUsed: 3 }])),
+    ).toBe(true);
+    expect(shouldAutoArchive(record(1, [{ verdict: "blunder" }]))).toBe(false);
+  });
+
+  it("is stale when the game went on or a move was retried", () => {
+    const r = record(6, [{}, {}]);
+    expect(isArchiveStale(r, undefined)).toBe(false);
+    expect(
+      isArchiveStale(r, { moveHistory: r.moveHistory, coachedLogLength: 2 }),
+    ).toBe(false);
+    expect(
+      isArchiveStale(r, { moveHistory: r.moveHistory, coachedLogLength: 1 }),
+    ).toBe(true);
+    expect(isArchiveStale(r, { moveHistory: [{}], coachedLogLength: 2 })).toBe(
+      true,
+    );
+    expect(archiveKeyOf(r)).toBe("6:2");
   });
 });

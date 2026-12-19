@@ -149,6 +149,14 @@ const useSparring = () => {
         refutationSan: afterLine
           ? pvToSan(postFen, afterLine.pv).slice(0, 4)
           : [],
+        // Raw engine lines, so the mistake can be tagged by tactic later
+        // (mistake-tagger.js) without analyzing the position again.
+        bestPv: lines[0]?.pv?.slice(0, 8) ?? [],
+        bestIsMate: lines[0]?.isMate ?? false,
+        bestMateIn: lines[0]?.mateIn ?? null,
+        refutationPv: afterLine?.pv?.slice(0, 8) ?? [],
+        resultIsMate: afterLine?.isMate ?? false,
+        resultMateIn: afterLine?.mateIn ?? null,
         thoughts: thoughtsReference.current,
         hintsUsed: hintLevelReference.current,
         scanUsed: scanShownReference.current,

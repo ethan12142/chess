@@ -35,6 +35,7 @@ import {
   buildDailyFocus,
   buildParentWeeklySummary,
   gamesInTimeClass,
+  isCoachedGame,
   lichessTrainingUrl,
   mySideForGame,
   recentGamesForPlayer,
@@ -42,9 +43,12 @@ import {
   studentSummary,
   timeClassBreakdown,
   weeklyTrend,
+  withCoachedGames,
 } from "@/lib/weakness-stats";
 import useGameArchiveStore from "@/store/use-game-archive-store";
 import useProfileStore from "@/store/use-profile-store";
+
+const INCLUDE_COACHED_KEY = "weakness.includeCoached";
 
 const RANGE_OPTIONS = [
   { id: "7", label: "7 天", sinceDays: 7 },
@@ -756,8 +760,27 @@ export default function WeaknessDashboardDialog({
   onPracticeTheme,
   onManageProfiles,
 }) {
-  const { archivedGames, fetchArchivedGames } = useGameArchiveStore();
+  const { archivedGames: profileGames, fetchArchivedGames } =
+    useGameArchiveStore();
   const profile = useProfileStore((s) => s.activeProfile());
+  // Coached-play (陪練) games — often against oneself — count only when
+  // the player wants them to; remembered between visits.
+  const [includeCoached, setIncludeCoached] = useState(
+    () => localStorage.getItem(INCLUDE_COACHED_KEY) !== "false",
+  );
+  const toggleIncludeCoached = () => {
+    const next = !includeCoached;
+    localStorage.setItem(INCLUDE_COACHED_KEY, String(next));
+    setIncludeCoached(next);
+  };
+  const coachedGameCount = useMemo(
+    () => profileGames.filter(isCoachedGame).length,
+    [profileGames],
+  );
+  const archivedGames = useMemo(
+    () => withCoachedGames(profileGames, includeCoached),
+    [profileGames, includeCoached],
+  );
   const [rangeId, setRangeId] = useState("30");
   // null = all of this player's accounts combined.
   const [accountIndex, setAccountIndex] = useState(null);
@@ -1009,6 +1032,27 @@ export default function WeaknessDashboardDialog({
                   </div>
                 )}
               </div>
+
+              {/* Coached-play filter — everything below follows it */}
+              {coachedGameCount > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-muted-foreground mr-0.5">
+                    陪練
+                  </span>
+                  <AccountChip
+                    active={includeCoached}
+                    onClick={toggleIncludeCoached}
+                  >
+                    {includeCoached ? "包含陪練" : "不含陪練"}
+                    <span className="opacity-70">{coachedGameCount} 局</span>
+                  </AccountChip>
+                  <span className="text-[11px] text-muted-foreground">
+                    {includeCoached
+                      ? "陪練的錯著（含悔棋前的）會算進弱點分類；準確率和趨勢也會算進陪練對局"
+                      : "只看實戰對局"}
+                  </span>
+                </div>
+              )}
 
               {/* Time-control filter — everything below follows it */}
               {timeClassesPresent.length > 1 && (

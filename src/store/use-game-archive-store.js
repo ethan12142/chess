@@ -1,13 +1,21 @@
 import { create } from "zustand";
 
+import { archivePgnFor } from "@/lib/coached-game";
+import {
+  coachedMistakeEntries,
+  retagCoachedMistakes,
+} from "@/lib/coached-mistakes";
 import {
   saveArchivedGame,
   listArchivedGames,
   deleteArchivedGame,
   findArchivedGamesByHash,
+  findArchivedGamesBySourceId,
 } from "@/lib/game-archive-db";
 import { tagGame } from "@/lib/mistake-tagger";
+import { buildRecordFromPgn } from "@/lib/pgn-import";
 import { ownsRecord } from "@/lib/profiles";
+import { StockfishEngine } from "@/lib/stockfish";
 import useProfileStore from "@/store/use-profile-store";
 
 const activeProfile = () => useProfileStore.getState().activeProfile();
@@ -55,6 +63,61 @@ const useGameArchiveStore = create((set, get) => ({
     await get().fetchArchivedGames();
   },
 
+  /**
+   * File a coached (陪練) game in the archive, or refresh its archived copy:
+   * the main line gets the full Stockfish analysis, and every inaccuracy,
+   * mistake and revealed answer from the coach's log — taken back or not —
+   * is kept as `coachedMistakes`. The coached side is named after the
+   * profile's account so it counts as the player's own games.
+   * Runs on its own engine, so it can work in the background while the
+   * next game is played.
+   * @param {object} coachedRecord a Saved Games record with `kind: "coached"`
+   * @param {{ onProgress?: (done: number, total: number) => void }} [options]
+   * @returns {Promise<object>} the archived record
+   */
+  archiveCoachedGame: async (coachedRecord, { onProgress } = {}) => {
+    const profile = activeProfile();
+    const myName = profile?.accounts?.[0]?.username || profile?.name || null;
+    const engine = new StockfishEngine();
+    let built;
+    try {
+      built = await buildRecordFromPgn(
+        archivePgnFor(coachedRecord, myName),
+        onProgress,
+        { source: "coached", sourceId: coachedRecord.id, engine },
+      );
+    } finally {
+      engine.destroy();
+    }
+    const record = {
+      ...built,
+      name: coachedRecord.name,
+      coachedMistakes: coachedMistakeEntries(
+        coachedRecord.coached?.log,
+        built.analysis.moveSummary,
+      ),
+      coachedOpponentMode: coachedRecord.coached?.opponentMode ?? null,
+      // How much of the coach's log this copy has seen (see isArchiveStale).
+      coachedLogLength: coachedRecord.coached?.log?.length ?? 0,
+    };
+    const [existing] = await findArchivedGamesBySourceId(coachedRecord.id);
+    if (existing) {
+      const updated = {
+        ...record,
+        id: existing.id,
+        createdAt: existing.createdAt,
+        profileId: existing.profileId,
+      };
+      await get().updateArchivedGame(updated);
+      return updated;
+    }
+    const { id } = await get().importGame({
+      ...record,
+      profileId: coachedRecord.profileId ?? undefined,
+    });
+    return { ...record, id };
+  },
+
   /** Delete an archived game by id and refresh the list. */
   removeArchivedGame: async (id) => {
     await deleteArchivedGame(id);
@@ -77,6 +140,9 @@ const useGameArchiveStore = create((set, get) => ({
       await saveArchivedGame({
         ...game,
         analysis: { ...game.analysis, moveSummary: retaggedMoveSummary },
+        ...(game.coachedMistakes && {
+          coachedMistakes: retagCoachedMistakes(game.coachedMistakes),
+        }),
       });
     }
     await get().fetchArchivedGames();
