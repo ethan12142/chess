@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import TournamentReportView from "@/components/tournament-report-view";
 import { Button } from "@/components/ui/button";
 import {
   coverageWarning,
@@ -314,6 +315,7 @@ const RoundRow = ({
 // ── One event ───────────────────────────────────────────────────────────────
 const TournamentDetail = ({
   tournament: t,
+  rows,
   meta,
   freeRows,
   onBack,
@@ -325,6 +327,7 @@ const TournamentDetail = ({
     t.totalRounds ? String(t.totalRounds) : "",
   );
   const [fetching, setFetching] = useState(false);
+  const [tab, setTab] = useState("rounds"); // rounds | report
   const warning = coverageWarning(t);
   const asked = meta?.totalRoundsSource === "site";
 
@@ -408,61 +411,90 @@ const TournamentDetail = ({
         </p>
       )}
 
-      {!t.isArena && (
-        <div className="flex items-center gap-2 text-xs">
-          <span className="text-muted-foreground">總輪數</span>
-          <input
-            value={roundsInput}
-            onChange={(e) =>
-              setRoundsInput(e.target.value.replaceAll(/\D/g, ""))
-            }
-            onBlur={() => {
-              const total = Number(roundsInput);
-              if (total > 0 && total <= 30 && total !== meta?.totalRounds) {
-                onSaveMeta({ totalRounds: total, totalRoundsSource: "user" });
-              }
-            }}
-            inputMode="numeric"
-            className={`${inputClass} w-14`}
-            aria-label="總輪數"
-          />
-          {fetching && (
-            <span className="flex items-center gap-1 text-muted-foreground">
-              <Loader2 className="h-3 w-3 animate-spin" />向{" "}
-              {PLATFORM_LABELS[t.platform]} 查詢輪數…
-            </span>
-          )}
-        </div>
-      )}
-
-      <div className="space-y-1.5">
-        {t.rounds.length === 0 && (
-          <p className="text-xs text-muted-foreground">
-            先填總輪數，再逐輪補上棋局或結果。
-          </p>
-        )}
-        {t.rounds.map((round) => (
-          <RoundRow
-            key={round.round}
-            round={round}
-            isArena={t.isArena}
-            freeRows={freeRows}
-            onView={onView}
-            onRemoveGame={(game) =>
-              onUpdateGame({ ...game, tournament: null, round: null })
-            }
-            onSaveEntry={saveEntry}
-            onDeleteEntry={deleteEntry}
-            onAddGame={(game, roundNumber) =>
-              onUpdateGame({
-                ...game,
-                tournament: eventOfThis,
-                round: roundNumber,
-              })
-            }
-          />
+      <div className="flex gap-1 p-1 border border-border rounded-md">
+        {[
+          ["rounds", t.isArena ? "棋局" : "輪次"],
+          ["report", "報告"],
+        ].map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTab(id)}
+            className={`flex-1 py-1.5 rounded text-xs font-semibold transition-colors ${
+              tab === id
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            {label}
+          </button>
         ))}
       </div>
+
+      {tab === "report" ? (
+        <TournamentReportView tournament={t} rows={rows} onView={onView} />
+      ) : (
+        <>
+          {!t.isArena && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-muted-foreground">總輪數</span>
+              <input
+                value={roundsInput}
+                onChange={(e) =>
+                  setRoundsInput(e.target.value.replaceAll(/\D/g, ""))
+                }
+                onBlur={() => {
+                  const total = Number(roundsInput);
+                  if (total > 0 && total <= 30 && total !== meta?.totalRounds) {
+                    onSaveMeta({
+                      totalRounds: total,
+                      totalRoundsSource: "user",
+                    });
+                  }
+                }}
+                inputMode="numeric"
+                className={`${inputClass} w-14`}
+                aria-label="總輪數"
+              />
+              {fetching && (
+                <span className="flex items-center gap-1 text-muted-foreground">
+                  <Loader2 className="h-3 w-3 animate-spin" />向{" "}
+                  {PLATFORM_LABELS[t.platform]} 查詢輪數…
+                </span>
+              )}
+            </div>
+          )}
+
+          <div className="space-y-1.5">
+            {t.rounds.length === 0 && (
+              <p className="text-xs text-muted-foreground">
+                先填總輪數，再逐輪補上棋局或結果。
+              </p>
+            )}
+            {t.rounds.map((round) => (
+              <RoundRow
+                key={round.round}
+                round={round}
+                isArena={t.isArena}
+                freeRows={freeRows}
+                onView={onView}
+                onRemoveGame={(game) =>
+                  onUpdateGame({ ...game, tournament: null, round: null })
+                }
+                onSaveEntry={saveEntry}
+                onDeleteEntry={deleteEntry}
+                onAddGame={(game, roundNumber) =>
+                  onUpdateGame({
+                    ...game,
+                    tournament: eventOfThis,
+                    round: roundNumber,
+                  })
+                }
+              />
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 };
@@ -559,6 +591,7 @@ export default function TournamentsPanel({
       <TournamentDetail
         key={selected.key}
         tournament={selected}
+        rows={rows}
         meta={metaByKey[selected.key]}
         freeRows={freeRows}
         onBack={() => setSelectedKey(null)}
