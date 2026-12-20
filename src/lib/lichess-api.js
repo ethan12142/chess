@@ -7,6 +7,8 @@
 // provides one. Lichess also allows only one export request at a time per
 // client — callers must not run these in parallel.
 
+import { lichessTournament } from "@/lib/tournament-sources";
+
 const BASE = "https://lichess.org";
 
 export const LICHESS_TOKEN_KEY = "chess-coach-lichess-token";
@@ -60,6 +62,20 @@ export const monthsSince = (createdAt, { now = new Date(), cap = 36 } = {}) => {
   return months;
 };
 
+/**
+ * A Lichess Swiss event's name and number of rounds.
+ * @param {string} id the event's id (game JSON's swissTour.id)
+ * @returns {Promise<{name: string, nbRounds: number}>}
+ */
+export const fetchLichessSwiss = async (id) => {
+  const response = await fetch(`${BASE}/api/swiss/${encodeURIComponent(id)}`);
+  if (!response.ok) {
+    throw new Error(`Lichess API 錯誤（${response.status}）`);
+  }
+  const data = await response.json();
+  return { name: data.name, nbRounds: data.nbRounds };
+};
+
 const resultTag = (game) => {
   if (game.winner === "white") return "1-0";
   if (game.winner === "black") return "0-1";
@@ -76,6 +92,7 @@ const playerName = (player) =>
  */
 export const normalizeLichessGame = (game) => ({
   sourceId: `${BASE}/${game.id}`,
+  tournament: lichessTournament(game),
   source: "lichess",
   white: playerName(game.players?.white),
   black: playerName(game.players?.black),

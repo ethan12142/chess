@@ -21,6 +21,7 @@ import {
   normalizeChesscomGame,
   normalizePgnGame,
   withBackfilledClocks,
+  withBackfilledTournament,
   splitPgnGames,
 } from "@/lib/game-sources";
 import {
@@ -176,20 +177,24 @@ export default function GameImportDialog({ open, onClose, source }) {
   const showGames = async (list, label) => {
     const imported = new Set();
     let clocksAdded = 0;
+    let eventsAdded = 0;
     for (const [index, game] of list.entries()) {
       const copy = await findImportedCopy(game, profile);
       if (!copy) continue;
       imported.add(index);
-      const updated = withBackfilledClocks(copy, game.pgn);
-      if (updated) {
-        await saveArchivedGame(updated);
-        clocksAdded += 1;
-      }
+      const withClocks = withBackfilledClocks(copy, game.pgn);
+      if (withClocks) clocksAdded += 1;
+      const base = withClocks ?? copy;
+      const withEvent = withBackfilledTournament(base, game.tournament);
+      if (withEvent) eventsAdded += 1;
+      if (withClocks || withEvent) await saveArchivedGame(withEvent ?? base);
     }
     setGames(list);
-    setListLabel(
-      clocksAdded ? `${label}（已為 ${clocksAdded} 局補上時鐘）` : label,
-    );
+    const added = [
+      clocksAdded && `${clocksAdded} 局補上時鐘`,
+      eventsAdded && `${eventsAdded} 局補上賽事`,
+    ].filter(Boolean);
+    setListLabel(added.length ? `${label}（已為 ${added.join("、")}）` : label);
     setAlreadyImported(imported);
     setSelected(
       new Set(
@@ -304,7 +309,9 @@ export default function GameImportDialog({ open, onClose, source }) {
             }),
           { sourceId: game.sourceId, source: game.source },
         );
-        await importGame(record);
+        await importGame(
+          game.tournament ? { ...record, tournament: game.tournament } : record,
+        );
         imported += 1;
         update({ status: "done", progress: 100 });
       } catch {
