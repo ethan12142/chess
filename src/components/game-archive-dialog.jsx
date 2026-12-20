@@ -13,12 +13,14 @@ import {
   AlertTriangle,
   Sparkles,
   Pencil,
+  Trophy,
 } from "lucide-react";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 
 import EditGameInfoDialog from "@/components/edit-game-info-dialog";
 import GameImportDialog from "@/components/game-import-dialog";
 import ImportGameDialog from "@/components/import-game-dialog";
+import TournamentsPanel from "@/components/tournaments-panel";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -139,9 +141,10 @@ const GameRow = ({ row, onView, onDelete, onEdit, canIdentify }) => {
   // Only flagged on pasted games: imported ones come with full headers.
   const missing =
     row.source === "manual"
-      ? [canIdentify && !row.myColor && "選手", !row.timeClass && "時制"].filter(
-          Boolean,
-        )
+      ? [
+          canIdentify && !row.myColor && "選手",
+          !row.timeClass && "時制",
+        ].filter(Boolean)
       : [];
 
   return (
@@ -290,6 +293,7 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
   const [timeFilter, setTimeFilter] = useState("all");
   const [sourceFilter, setSourceFilter] = useState("all");
   const [sort, setSort] = useState("newest");
+  const [view, setView] = useState("games"); // games | tournaments
 
   useEffect(() => {
     if (!open) return;
@@ -526,7 +530,37 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
             </div>
           )}
 
-          {rows.length === 0 ? (
+          <div className="flex gap-1 px-4 pt-2.5 shrink-0">
+            {[
+              ["games", "棋局", Archive],
+              ["tournaments", "賽事", Trophy],
+            ].map(([id, label, Icon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setView(id)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  view === id
+                    ? "bg-secondary text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {view === "tournaments" ? (
+            <div className="flex-1 overflow-y-auto px-4 py-3">
+              <TournamentsPanel
+                rows={rows}
+                profileId={profile?.id ?? null}
+                onView={handleView}
+                onUpdateGame={updateArchivedGame}
+              />
+            </div>
+          ) : rows.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center text-sm text-muted-foreground gap-2 p-8">
               <Archive className="h-10 w-10 opacity-30" />
               還沒有匯入任何棋局。

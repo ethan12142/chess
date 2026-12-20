@@ -1,7 +1,10 @@
 // ── Normalizers that turn every import source into one listable shape ──────
 // { sourceId, source, white, black, whiteElo, blackElo, result, playedAt, pgn }
 // so the import dialog's pick-and-analyze steps don't care where games came
-// from (Chess.com API, Lichess API, or a multi-game PGN file).
+// from (Chess.com API, Lichess API, or a multi-game PGN file). API games
+// also carry the event they were played in (`tournament`, or null).
+
+import { chesscomTournament } from "@/lib/tournament-sources";
 
 const headerValue = (pgn, name) =>
   new RegExp(String.raw`\[${name}\s+"([^"]*)"\]`).exec(pgn)?.[1] ?? null;
@@ -36,11 +39,26 @@ export const withBackfilledClocks = (record, pgn) =>
     : null;
 
 /**
+ * An archived game given the event a freshly fetched copy names, or null if
+ * there's nothing to add. Like withBackfilledClocks, for games imported
+ * before the event was kept. A game taken out of its event by hand
+ * (`tournament: null`) stays out.
+ * @param {object} record archived game
+ * @param {object|null} tournament the fetched game's event
+ */
+export const withBackfilledTournament = (record, tournament) =>
+  tournament && !("tournament" in record) ? { ...record, tournament } : null;
+
+/**
  * Normalize a Chess.com archive game.
  * @param {object} game raw Chess.com game ({url, pgn, white, black, end_time})
  */
 export const normalizeChesscomGame = (game) => ({
   sourceId: game.url,
+  tournament: chesscomTournament(
+    game.tournament,
+    headerValue(game.pgn || "", "Tournament"),
+  ),
   source: "chess.com",
   white: game.white?.username || "White",
   black: game.black?.username || "Black",

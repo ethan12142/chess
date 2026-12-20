@@ -5,6 +5,7 @@ import {
   normalizePgnGame,
   splitPgnGames,
   withBackfilledClocks,
+  withBackfilledTournament,
 } from "@/lib/game-sources";
 
 const LICHESS_GAME = `[Event "Rated blitz game"]
@@ -86,7 +87,38 @@ describe("normalizeChesscomGame", () => {
       result: "1-0",
       whiteElo: 1200,
       playedAt: 1_700_000_000_000,
+      tournament: null,
     });
+  });
+
+  it("keeps the event a tournament game was played in", () => {
+    const game = normalizeChesscomGame({
+      url: "https://www.chess.com/game/live/2",
+      pgn: '[Tournament "https://www.chess.com/tournament/live/redirect-to/5338577"]\n[Result "1-0"]\n1. e4 1-0',
+      tournament:
+        "https://api.chess.com/pub/tournament/early-titled-tuesday-blitz-january-07-2025-5338577",
+    });
+    expect(game.tournament).toMatchObject({
+      key: "chess.com:5338577",
+      kind: "swiss",
+    });
+  });
+});
+
+describe("withBackfilledTournament", () => {
+  const event = { key: "lichess:swiss:x", name: "Blitz" };
+
+  it("adds the event to a game imported before it was kept", () => {
+    expect(withBackfilledTournament({ id: "g" }, event)).toEqual({
+      id: "g",
+      tournament: event,
+    });
+  });
+
+  it("leaves games that have one, were taken out, or have none", () => {
+    expect(withBackfilledTournament({ tournament: event }, event)).toBeNull();
+    expect(withBackfilledTournament({ tournament: null }, event)).toBeNull();
+    expect(withBackfilledTournament({}, null)).toBeNull();
   });
 });
 

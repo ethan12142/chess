@@ -53,3 +53,21 @@ export const fetchMonthGames = async (username, year, month) => {
   );
   return data.games || [];
 };
+
+/**
+ * A Chess.com tournament's name, type and number of rounds.
+ * @param {string} apiUrl the game JSON's `tournament`
+ *   (https://api.chess.com/pub/tournament/<slug>)
+ * @returns {Promise<{name: string, type: string|null, totalRounds: number|null}>}
+ */
+export const fetchChesscomTournament = async (apiUrl) => {
+  if (!apiUrl.startsWith("https://api.chess.com/pub/tournament/")) {
+    throw new Error("不是 Chess.com 賽事網址。");
+  }
+  const data = await fetchJson(apiUrl, "找不到這個 Chess.com 賽事。");
+  return {
+    name: data.name ?? null,
+    type: data.settings?.type ?? null,
+    totalRounds: data.settings?.total_rounds ?? null,
+  };
+};
