@@ -17,13 +17,13 @@ import { findTurningPoints, winProbability } from "./game-story";
 import { detectPositionPhase } from "./position-features";
 
 const TARGET_RATING = 2000;
-const COSTLY_WIN_DROP = 12; // win-probability points, same as turning points
+export const COSTLY_WIN_DROP = 12; // win-probability points, same as turning points
 const MAX_MOMENTS = 100;
 const MOMENTS_PER_GAME = 6;
 const MAX_OPENINGS = 12;
 const LINE_LENGTH = 6;
-const WINNING_EVAL = 2; // pawns
-const OPENING_CHECK_PLY = 24; // the position after Black's 12th move
+export const WINNING_EVAL = 2; // pawns
+export const OPENING_CHECK_PLY = 24; // the position after Black's 12th move
 const BOOK_MOVES = 10; // too automatic to say anything about time use
 const SESSION_GAP_MS = 60 * 60 * 1000;
 
@@ -126,7 +126,7 @@ const moveText = (moveHistory = []) =>
     .join(" ");
 
 // Everything the statistics need from one record, from the player's side.
-const inspectGame = (row) => {
+export const inspectGame = (row) => {
   const { game, myColor } = row;
   const { moveSummary = [], evalHistory = [] } = game.analysis ?? {};
   const control = parseTimeControl(game.headers?.TimeControl);
