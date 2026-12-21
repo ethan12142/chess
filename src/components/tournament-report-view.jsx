@@ -1,12 +1,20 @@
-import { Info, Target } from "lucide-react";
-import { useMemo } from "react";
+import { Dumbbell, Info, Loader2, Sparkles, Target } from "lucide-react";
+import { useMemo, useState } from "react";
 
+import { Button } from "@/components/ui/button";
+import { downloadJson } from "@/lib/download";
 import { PHASE_LABELS } from "@/lib/position-features";
+import { accountNames } from "@/lib/profiles";
+import { extractTacticCards, toQuiz } from "@/lib/tactics-notebook";
+import { buildTournamentExport } from "@/lib/tournament-export";
 import {
   baselineRowsFor,
   buildTournamentReport,
   PHASES,
 } from "@/lib/tournament-report";
+import { resolveTrackedUsername } from "@/lib/weakness-stats";
+import useProfileStore from "@/store/use-profile-store";
+import useTacticsNotebookStore from "@/store/use-tactics-notebook-store";
 
 const RESULT_META = {
   win: { label: "勝", tone: "bg-emerald-500/15 text-emerald-400" },
@@ -75,12 +83,64 @@ const EvidenceChip = ({ item, onView }) => (
  * @param {object} props.tournament buildTournament output
  * @param {object[]} props.rows every summarizeArchivedGame row (for the usual games)
  * @param {(game: object) => void} props.onView open a game
+ * @param {(quizzes: object[]) => void} [props.onPractice] practice puzzles
  */
-export default function TournamentReportView({ tournament, rows, onView }) {
+export default function TournamentReportView({
+  tournament,
+  rows,
+  onView,
+  onPractice,
+}) {
   const report = useMemo(
     () => buildTournamentReport(tournament, baselineRowsFor(rows, tournament)),
     [tournament, rows],
   );
+  const profile = useProfileStore((s) => s.activeProfile());
+  const [preparing, setPreparing] = useState(false);
+  const [notice, setNotice] = useState("");
+
+  const eventGames = useMemo(
+    () => tournament.rounds.flatMap((r) => r.games.map((row) => row.game)),
+    [tournament],
+  );
+  // Same "who am I" rule as the Tactics Notebook.
+  const cardCount = useMemo(() => {
+    const names = accountNames(profile);
+    const usernames = names.length
+      ? names
+      : [resolveTrackedUsername(rows.map((r) => r.game))].filter(Boolean);
+    return eventGames.flatMap((game) => extractTacticCards(game, usernames))
+      .length;
+  }, [eventGames, profile, rows]);
+
+  const handleExport = () => {
+    const data = buildTournamentExport(tournament, report, { profile });
+    downloadJson(JSON.stringify(data, null, 2), "chess-tournament-analysis");
+    setNotice(
+      `已匯出「${tournament.name}」：${data.games.length} 局棋譜、${data.criticalMoments.length} 個關鍵局面。把檔案交給 AI，它會照檔案裡的提問來檢討。`,
+    );
+  };
+
+  // The event's mistakes as Tactics Notebook cards (rebuilt first, so new
+  // games count), practiced like the Notebook's own sets — the results
+  // advance each card's review schedule.
+  const handlePractice = async () => {
+    setPreparing(true);
+    try {
+      await useTacticsNotebookStore.getState().rebuildFromArchive();
+      const ids = new Set(eventGames.map((g) => g.id));
+      const cards = useTacticsNotebookStore
+        .getState()
+        .tacticCards.filter((c) => ids.has(c.gameId));
+      if (cards.length === 0) {
+        setNotice("這場比賽沒有可以做成題目的錯著。");
+        return;
+      }
+      onPractice?.(cards.map(toQuiz));
+    } finally {
+      setPreparing(false);
+    }
+  };
 
   if (report.analyzedGames === 0) {
     return (
@@ -94,6 +154,35 @@ export default function TournamentReportView({ tournament, rows, onView }) {
 
   return (
     <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2">
+        {onPractice && (
+          <Button
+            size="sm"
+            className="h-8 text-xs gap-1.5"
+            disabled={preparing || cardCount === 0}
+            onClick={handlePractice}
+            title="這場比賽的錯著做成題目（Tactics Notebook 的卡片，練習結果會算進複習排程）"
+          >
+            {preparing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Dumbbell className="h-3.5 w-3.5" />
+            )}
+            練習這場的錯題（{cardCount}）
+          </Button>
+        )}
+        <Button
+          size="sm"
+          variant="secondary"
+          className="h-8 text-xs gap-1.5"
+          onClick={handleExport}
+          title="下載這場比賽的資料和檢討提問，交給 ChatGPT、Claude 等 AI 分析"
+        >
+          <Sparkles className="h-3.5 w-3.5" />
+          匯出給 AI 檢討
+        </Button>
+      </div>
+      {notice && <p className="text-[11px] text-primary">{notice}</p>}
       {report.thin && (
         <p className="flex gap-1.5 text-[11px] text-muted-foreground">
           <Info className="h-3.5 w-3.5 shrink-0 mt-px" />

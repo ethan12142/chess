@@ -38,6 +38,7 @@ import {
   summarizeRows,
   TIME_CLASS_LABELS,
 } from "@/lib/archive-view";
+import { downloadJson } from "@/lib/download";
 import { accountNames } from "@/lib/profiles";
 import useGameArchiveStore from "@/store/use-game-archive-store";
 import useProfileStore from "@/store/use-profile-store";
@@ -75,16 +76,6 @@ const accuracyTone = (value) =>
 
 const formatDay = (date) =>
   date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" });
-
-const downloadJson = (json, name) => {
-  const blob = new Blob([json], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${name}-${new Date().toISOString().slice(0, 10)}.json`;
-  anchor.click();
-  URL.revokeObjectURL(url);
-};
 
 // ── Small pieces ─────────────────────────────────────────────────────────────
 const ColorDot = ({ color }) => (
@@ -270,7 +261,12 @@ const GameRow = ({ row, onView, onDelete, onEdit, canIdentify }) => {
 /**
  *
  */
-export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
+export default function GameArchiveDialog({
+  open,
+  onClose,
+  onLoadPosition,
+  onPractice,
+}) {
   const {
     archivedGames,
     fetchArchivedGames,
@@ -558,6 +554,7 @@ export default function GameArchiveDialog({ open, onClose, onLoadPosition }) {
                 profileId={profile?.id ?? null}
                 onView={handleView}
                 onUpdateGame={updateArchivedGame}
+                onPractice={onPractice}
               />
             </div>
           ) : rows.length === 0 ? (

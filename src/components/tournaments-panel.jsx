@@ -320,6 +320,7 @@ const TournamentDetail = ({
   freeRows,
   onBack,
   onView,
+  onPractice,
   onSaveMeta,
   onUpdateGame,
 }) => {
@@ -432,7 +433,12 @@ const TournamentDetail = ({
       </div>
 
       {tab === "report" ? (
-        <TournamentReportView tournament={t} rows={rows} onView={onView} />
+        <TournamentReportView
+          tournament={t}
+          rows={rows}
+          onView={onView}
+          onPractice={onPractice}
+        />
       ) : (
         <>
           {!t.isArena && (
@@ -546,12 +552,14 @@ const NewEventForm = ({ onCreate, onCancel }) => {
  * @param {string|null} props.profileId
  * @param {(game: object) => void} props.onView open a game
  * @param {(game: object) => Promise<void>} props.onUpdateGame save a game
+ * @param {(quizzes: object[]) => void} [props.onPractice] practice puzzles
  */
 export default function TournamentsPanel({
   rows,
   profileId,
   onView,
   onUpdateGame,
+  onPractice,
 }) {
   const [selectedKey, setSelectedKey] = useState(null);
   const [creating, setCreating] = useState(false);
@@ -596,6 +604,7 @@ export default function TournamentsPanel({
         freeRows={freeRows}
         onBack={() => setSelectedKey(null)}
         onView={onView}
+        onPractice={onPractice}
         onSaveMeta={(patch) => saveMeta(selected.key, patch)}
         onUpdateGame={onUpdateGame}
       />
