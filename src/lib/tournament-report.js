@@ -35,7 +35,7 @@ const mean = (values) =>
     ? round1(values.reduce((sum, v) => sum + v, 0) / values.length)
     : null;
 
-const isUsable = (row) =>
+export const isUsable = (row) =>
   Boolean(
     row?.myColor && row.result && row.game?.analysis?.moveSummary?.length,
   );

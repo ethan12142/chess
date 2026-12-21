@@ -11,10 +11,11 @@
 import { TIME_CLASS_LABELS } from "./archive-view";
 import { pvToSan } from "./chess-helpers";
 import { parseClocks, parseTimeControl } from "./clock";
-
-export { parseClocks } from "./clock";
+import { localDateKey } from "./dates";
 import { findTurningPoints, winProbability } from "./game-story";
 import { detectPositionPhase } from "./position-features";
+
+export { parseClocks } from "./clock";
 
 const TARGET_RATING = 2000;
 export const COSTLY_WIN_DROP = 12; // win-probability points, same as turning points
@@ -45,7 +46,7 @@ export const ANALYSIS_REQUEST = `你是一位嚴格、務實的西洋棋教練�
 
 如果我同時提供上次的分析結果，請先比較指標變化，再調整計畫。`;
 
-const READING_GUIDE = {
+export const READING_GUIDE = {
   evals: "evalBefore、evalAfter 以兵為單位，以我方視角為正，上限 ±10。",
   costlyMove: `單手讓我方勝率下降至少 ${COSTLY_WIN_DROP} 個百分點。`,
   accuracy: "每手準確率的簡單平均，容易偏高，不可與 Chess.com 的數字比較。",
@@ -399,10 +400,10 @@ const poolStats = (platform, timeClass, facts) => {
   };
 };
 
-const summarizeForGameList = (f, reference) => ({
+export const summarizeForGameList = (f, reference) => ({
   ref: reference,
   platform: f.platform,
-  date: f.row.playedAt.toISOString().slice(0, 10),
+  date: localDateKey(f.row.playedAt),
   color: f.row.myColor,
   result: f.row.result,
   termination: f.termination,
@@ -418,7 +419,7 @@ const summarizeForGameList = (f, reference) => ({
   moves: moveText(f.row.game.moveHistory),
 });
 
-const momentsOf = (f, reference) => {
+export const momentsOf = (f, reference) => {
   const { moveSummary = [] } = f.row.game.analysis ?? {};
   const own = new Map(f.ownMoves.map((m) => [m.ply, m]));
   return findTurningPoints(f.row.game.analysis, { max: Infinity })
