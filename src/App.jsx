@@ -1822,6 +1822,11 @@ const App = () => {
           handleLoadPosition(pos);
           setArchiveOpen(false);
         }}
+        onPractice={(quizzes) => {
+          setCustomPuzzleSet(quizzes);
+          setArchiveOpen(false);
+          setPuzzleOpen(true);
+        }}
       />
 
       <ProfileManagerDialog
