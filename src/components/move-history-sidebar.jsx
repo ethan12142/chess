@@ -17,6 +17,7 @@ import { useRef, useEffect, useMemo, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatTime } from "@/hooks/use-chess-clock";
+import { ERROR_MARKS, reportQualityAt } from "@/lib/move-marks";
 
 const qualityVariantMap = {
   excellent: "excellent",
@@ -122,33 +123,6 @@ const getCapturedPieces = (game) => {
   return { capturedPts };
 };
 
-// Chess.com Game Review-style marks. Blunders and mistakes also tint the
-// move's background so they stand out while scanning; inaccuracies only get
-// the symbol to keep the list calm.
-const ERROR_MARKS = {
-  Blunder: {
-    symbol: "??",
-    label: "大失誤",
-    text: "text-red-400",
-    cell: "bg-red-500/20 text-red-200",
-    chip: "bg-red-500/20 text-red-300",
-  },
-  Mistake: {
-    symbol: "?",
-    label: "失誤",
-    text: "text-orange-400",
-    cell: "bg-orange-500/20 text-orange-200",
-    chip: "bg-orange-500/20 text-orange-300",
-  },
-  Inaccuracy: {
-    symbol: "?!",
-    label: "不精確",
-    text: "text-yellow-400",
-    cell: "",
-    chip: "bg-yellow-500/15 text-yellow-300",
-  },
-};
-
 /** One clickable move in the list, with its review mark if any. */
 const MoveCell = ({ san, active, lastLive, quality, bold, onClick }) => {
   const mark = ERROR_MARKS[quality];
@@ -247,14 +221,8 @@ const MoveHistorySidebar = ({
   const endReference = useRef(null);
   const activeRowReference = useRef(null);
 
-  // Move qualities from the post-game report, by ply. An entry only counts
-  // while its SAN still matches the move at that index (the report goes
-  // stale if more moves are played after analysis).
-  const qualityAt = (index) => {
-    const entry = gameReport?.moveSummary?.[index];
-    const san = moveHistory[index]?.san ?? moveHistory[index];
-    return entry && entry.san === san ? entry.quality : null;
-  };
+  // Move qualities from the post-game report, by ply.
+  const qualityAt = (index) => reportQualityAt(gameReport, moveHistory, index);
   const errorIndices = Object.fromEntries(
     Object.keys(ERROR_MARKS).map((quality) => [
       quality,

@@ -39,6 +39,7 @@ import { startPlyBefore } from "@/lib/critical-moment";
 import { autoSave, loadAutoSave, upsertGame } from "@/lib/db";
 import { getBestMove } from "@/lib/engine";
 import { getArchivedGame } from "@/lib/game-archive-db";
+import { boardMarkAt } from "@/lib/move-marks";
 import { recordOpeningResult, detectOpening } from "@/lib/opening-stats";
 import { OPENINGS } from "@/lib/openings";
 import {
@@ -270,6 +271,15 @@ const App = () => {
   // ── Game report ──────────────────────────────────────────────────────────
   const [gameReport, setGameReport] = useState(null);
   const [gameReportOpen, setGameReportOpen] = useState(false);
+
+  // The reviewed move's ??/?/?! mark, once the game has been analysed.
+  const displayBoardReviewMark = useMemo(
+    () =>
+      trainingBoard.isTrainingActive
+        ? null
+        : boardMarkAt(gameReport, moveHistory, viewIndex),
+    [trainingBoard.isTrainingActive, gameReport, moveHistory, viewIndex],
+  );
 
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [analysisProgress, setAnalysisProgress] = useState(0);
@@ -1678,6 +1688,7 @@ const App = () => {
             boardOrientation={displayBoardOrientation}
             isReviewMode={viewIndex !== null && !trainingBoard.isTrainingActive}
             arrows={displayBoardArrows}
+            reviewMark={displayBoardReviewMark}
             premove={premove}
             playerColor={playerColor}
             onPlayerColorChange={handlePlayerColorChange}
