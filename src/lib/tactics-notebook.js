@@ -10,7 +10,12 @@
 import { timeClassOf } from "./archive-view";
 import { pvToSan } from "./chess-helpers";
 import { timeControlLabel, timePressureByPly } from "./clock";
-import { CATEGORY_TO_PUZZLE_THEME, mySideForGame } from "./weakness-stats";
+import { localDateKey } from "./dates";
+import {
+  CATEGORY_TO_PUZZLE_THEME,
+  gameDate,
+  mySideForGame,
+} from "./weakness-stats";
 
 const gameLabelFor = (game) =>
   `${game.headers?.White || "White"} vs ${game.headers?.Black || "Black"}`;
@@ -131,6 +136,7 @@ export const extractTacticCards = (game, usernames = []) => {
         gameId: game.id,
         profileId: game.profileId ?? null,
         gameLabel: label,
+        playedAt: gameDate(game).getTime(),
         moveNum: m.moveNum,
         side: m.side,
         preFen: m.preFen,
@@ -179,6 +185,7 @@ const coachedCards = (game, mySide, label) =>
         gameId: game.id,
         profileId: game.profileId ?? null,
         gameLabel: label,
+        playedAt: gameDate(game).getTime(),
         moveNum: m.moveNum,
         side: m.side,
         preFen: m.preFen,
@@ -222,6 +229,44 @@ const coachedCards = (game, mySide, label) =>
  */
 export const extractTacticsFromArchive = (archivedGames, usernames = []) =>
   archivedGames.flatMap((game) => extractTacticCards(game, usernames));
+
+/**
+ * The games a set of cards came from, most recently played first, for
+ * picking out a single game. Two games against the same opponent on the same
+ * day would read identically, so repeats get a "(2)", "(3)"… suffix.
+ * @param {object[]} cards
+ * @returns {{ id: string, label: string, count: number }[]}
+ */
+export const gamesFromCards = (cards) => {
+  const byId = new Map();
+  for (const card of cards) {
+    const game = byId.get(card.gameId);
+    if (game) game.count += 1;
+    else {
+      byId.set(card.gameId, {
+        id: card.gameId,
+        playedAt: card.playedAt || 0,
+        name: card.gameLabel,
+        count: 1,
+      });
+    }
+  }
+  const seen = new Map();
+  return [...byId.values()]
+    .sort((a, b) => b.playedAt - a.playedAt)
+    .map(({ id, playedAt, name, count }) => {
+      const base = playedAt ? `${localDateKey(playedAt)} ${name}` : name;
+      const nth = (seen.get(base) ?? 0) + 1;
+      seen.set(base, nth);
+      return { id, label: nth > 1 ? `${base} (${nth})` : base, count };
+    });
+};
+
+/** Cards in the order their positions came up in the game. */
+export const inGameOrder = (cards) => {
+  const ply = (c) => c.moveNum * 2 + (c.side === "b" ? 1 : 0);
+  return [...cards].sort((a, b) => ply(a) - ply(b));
+};
 
 /**
  * Map a tactic card into the exact quiz shape puzzle-mode.jsx consumes

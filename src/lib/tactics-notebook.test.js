@@ -5,6 +5,8 @@ import {
   BOX_INTERVAL_DAYS,
   carryOverSchedule,
   extractTacticCards,
+  gamesFromCards,
+  inGameOrder,
   initialScheduleState,
   isDue,
   toQuiz,
@@ -288,5 +290,50 @@ describe("extractTacticCards — coached-play mistakes", () => {
     expect(
       extractTacticCards(game([coached({ side: "b" })]), ["kid123"]),
     ).toEqual([]);
+  });
+});
+
+describe("picking out one game", () => {
+  const at = (day) => new Date(2026, 11, day).getTime();
+  const card = (gameId, playedAt, gameLabel = "A vs B") => ({
+    gameId,
+    playedAt,
+    gameLabel,
+  });
+
+  it("lists each game once, newest first, with its card count", () => {
+    const games = gamesFromCards([
+      card("old", at(1)),
+      card("new", at(5), "C vs A"),
+      card("old", at(1)),
+    ]);
+    expect(games).toEqual([
+      { id: "new", label: "2026-12-05 C vs A", count: 1 },
+      { id: "old", label: "2026-12-01 A vs B", count: 2 },
+    ]);
+  });
+
+  it("tells apart same-day games between the same players", () => {
+    const labels = gamesFromCards([card("g1", at(1)), card("g2", at(1))]).map(
+      (g) => g.label,
+    );
+    expect(labels).toEqual(["2026-12-01 A vs B", "2026-12-01 A vs B (2)"]);
+  });
+
+  it("leaves the date off cards saved before it was recorded", () => {
+    expect(gamesFromCards([card("g1")])[0].label).toBe("A vs B");
+  });
+
+  it("orders cards by move, White before Black", () => {
+    const cards = [
+      { moveNum: 12, side: "w" },
+      { moveNum: 3, side: "b" },
+      { moveNum: 3, side: "w" },
+    ];
+    expect(inGameOrder(cards).map((c) => `${c.moveNum}${c.side}`)).toEqual([
+      "3w",
+      "3b",
+      "12w",
+    ]);
   });
 });

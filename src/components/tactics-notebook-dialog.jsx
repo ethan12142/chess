@@ -3,7 +3,12 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 
 import { Button } from "@/components/ui/button";
 import { TIME_CLASS_LABELS } from "@/lib/archive-view";
-import { isDue, toQuiz } from "@/lib/tactics-notebook";
+import {
+  gamesFromCards,
+  inGameOrder,
+  isDue,
+  toQuiz,
+} from "@/lib/tactics-notebook";
 import useTacticsNotebookStore from "@/store/use-tactics-notebook-store";
 
 const THEME_LABELS = {
@@ -60,8 +65,11 @@ const CoachedChips = ({ coached }) => (
 const TacticCardRow = ({ card, onPractice, onSpar, onDelete }) => (
   <div className="flex items-center gap-3 px-3 py-2.5 rounded-lg bg-secondary/40 hover:bg-secondary/70 border border-border/50 transition-colors group">
     <div className="flex-1 min-w-0">
-      <div className="text-sm font-medium text-foreground truncate flex items-center gap-1.5">
-        {card.gameLabel} · #{card.moveNum}
+      <div className="text-sm font-medium text-foreground min-w-0 flex items-center gap-1.5">
+        <span className="shrink-0 text-primary">#{card.moveNum}</span>
+        <span className="truncate" title={card.gameLabel}>
+          {card.gameLabel}
+        </span>
         {isDue(card) && (
           <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-orange-500/15 text-orange-400 border border-orange-500/30">
             {(card.reviewCount ?? 0) > 0 ? "複習 Due" : "新 New"}
@@ -151,6 +159,7 @@ export default function TacticsNotebookDialog({
   const [activeTheme, setActiveTheme] = useState(null);
   const [activeTimeClass, setActiveTimeClass] = useState(null);
   const [hideTimePressure, setHideTimePressure] = useState(false);
+  const [selectedGameId, setSelectedGameId] = useState("");
 
   // Re-extract on every open: it only re-reads stored analysis (no engine),
   // keeps practice progress, and guarantees the notebook matches the
@@ -179,29 +188,55 @@ export default function TacticsNotebookDialog({
     handleRebuild();
   }, [open, fetchTacticCards, handleRebuild]);
 
+  const games = useMemo(() => gamesFromCards(tacticCards), [tacticCards]);
+  // Falls back to every game once the picked one has no cards left (deleted,
+  // or another profile's).
+  const activeGameId = games.some((g) => g.id === selectedGameId)
+    ? selectedGameId
+    : "";
+
+  // The game narrows everything below it: chips, counts and both practice
+  // buttons.
+  const gameCards = useMemo(
+    () =>
+      activeGameId
+        ? inGameOrder(tacticCards.filter((c) => c.gameId === activeGameId))
+        : tacticCards,
+    [tacticCards, activeGameId],
+  );
+
+  // The other filters start over with each game, so one left on from before
+  // can't make the new game look empty.
+  const handleSelectGame = useCallback((id) => {
+    setSelectedGameId(id);
+    setActiveTheme(null);
+    setActiveTimeClass(null);
+    setHideTimePressure(false);
+  }, []);
+
   const timeClassCounts = useMemo(() => {
     const counts = {};
-    for (const card of tacticCards) {
+    for (const card of gameCards) {
       if (card.timeClass) {
         counts[card.timeClass] = (counts[card.timeClass] || 0) + 1;
       }
     }
     return counts;
-  }, [tacticCards]);
+  }, [gameCards]);
   const pressureCount = useMemo(
-    () => tacticCards.filter((c) => c.timePressure).length,
-    [tacticCards],
+    () => gameCards.filter((c) => c.timePressure).length,
+    [gameCards],
   );
 
   // Time filters narrow the pool first; the theme chips count within it.
   const timeScopedCards = useMemo(
     () =>
-      tacticCards.filter(
+      gameCards.filter(
         (c) =>
           (!activeTimeClass || c.timeClass === activeTimeClass) &&
           (!hideTimePressure || !c.timePressure),
       ),
-    [tacticCards, activeTimeClass, hideTimePressure],
+    [gameCards, activeTimeClass, hideTimePressure],
   );
 
   const countsByTheme = useMemo(() => {
@@ -222,17 +257,20 @@ export default function TacticsNotebookDialog({
 
   // Due cards surface first within each filter — that's what's most worth
   // the player's time right now, ahead of ones already fresh in memory.
+  // A single game reads in move order instead, like replaying it.
   const sortedFilteredCards = useMemo(
     () =>
-      [...filteredCards].sort(
-        (a, b) => (isDue(b) ? 1 : 0) - (isDue(a) ? 1 : 0),
-      ),
-    [filteredCards],
+      activeGameId
+        ? filteredCards
+        : [...filteredCards].sort(
+            (a, b) => (isDue(b) ? 1 : 0) - (isDue(a) ? 1 : 0),
+          ),
+    [filteredCards, activeGameId],
   );
 
   const dueCards = useMemo(
-    () => tacticCards.filter((c) => isDue(c)),
-    [tacticCards],
+    () => gameCards.filter((c) => isDue(c)),
+    [gameCards],
   );
 
   const handleDelete = useCallback(
@@ -308,6 +346,22 @@ export default function TacticsNotebookDialog({
             </div>
           ) : (
             <>
+              {games.length > 1 && (
+                <select
+                  aria-label="選擇棋局"
+                  value={activeGameId}
+                  onChange={(e) => handleSelectGame(e.target.value)}
+                  className="h-9 w-full rounded-md border border-border bg-background px-2 text-xs"
+                >
+                  <option value="">所有棋局（{games.length} 盤）</option>
+                  {games.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label}（{g.count} 題）
+                    </option>
+                  ))}
+                </select>
+              )}
+
               {/* Time-control filter: blitz mistakes are often just the
                   clock, so let them be separated from slower games. */}
               {(Object.keys(timeClassCounts).length > 1 ||
