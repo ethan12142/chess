@@ -9,6 +9,8 @@ import {
 import { useMemo, useRef, useState, useEffect, useCallback } from "react";
 import { Chessboard } from "react-chessboard";
 
+import { ERROR_MARKS, squareGridPosition } from "@/lib/move-marks";
+
 import { Dropdown } from "./control-bar";
 
 const PLAYER_COLOR_OPTIONS = [
@@ -152,6 +154,37 @@ const PlayerLabel = ({ color, player }) => (
 );
 
 /**
+ * The review mark (??, ?, ?!) on the reviewed move's square, at its top-right
+ * corner like Chess.com's Game Review. On the board's top or right edge it
+ * moves inside the square so the board doesn't clip it.
+ */
+const ReviewMarkBadge = ({ mark, orientation, boardWidth }) => {
+  const style = mark && ERROR_MARKS[mark.quality];
+  if (!style) return null;
+  const { col, row } = squareGridPosition(mark.square, orientation);
+  const size = Math.round(Math.max(18, (boardWidth / 8) * 0.4));
+  return (
+    <div
+      key={`${mark.square}-${mark.quality}`}
+      title={style.label}
+      className="absolute z-20 pointer-events-none flex items-center justify-center rounded-full font-bold text-white shadow-md ring-2 ring-white/80 animate-in zoom-in-50 duration-200"
+      style={{
+        left: `${(col + 1) * 12.5}%`,
+        top: `${row * 12.5}%`,
+        width: size,
+        height: size,
+        fontSize: size * (style.symbol.length > 1 ? 0.5 : 0.62),
+        letterSpacing: "-0.05em",
+        backgroundColor: style.badge,
+        transform: `translate(${col === 7 ? "-100%" : "-50%"}, ${row === 0 ? "0" : "-50%"})`,
+      }}
+    >
+      {style.symbol}
+    </div>
+  );
+};
+
+/**
  *
  */
 const BoardPanel = ({
@@ -168,6 +201,7 @@ const BoardPanel = ({
   premove = null,
   onCancelPremove = null,
   playerNames = null, // { w: { name, elo }, b: { name, elo } }
+  reviewMark = null, // { square, quality }: reviewed move's error, else null
 }) => {
   const containerReference = useRef(null);
   const [boardWidth, setBoardWidth] = useState(400);
@@ -410,6 +444,10 @@ const BoardPanel = ({
       }
     }
 
+    // Reviewed error: tint its destination in the mark's colour
+    const tint = ERROR_MARKS[reviewMark?.quality]?.square;
+    if (tint) styles[reviewMark.square] = { backgroundColor: tint };
+
     // ── King in check: solid red background with glow ──
     if (checkSquare) {
       styles[checkSquare] = {
@@ -446,6 +484,7 @@ const BoardPanel = ({
     return styles;
   }, [
     lastMoveSquares,
+    reviewMark,
     checkSquare,
     optionSquares,
     rightClickedSquares,
@@ -544,6 +583,12 @@ const BoardPanel = ({
             </div>
           </div>
         )}
+        {/* Reviewed move's error mark, on its destination square */}
+        <ReviewMarkBadge
+          mark={reviewMark}
+          orientation={boardOrientation}
+          boardWidth={boardWidth}
+        />
         {/* Premove indicator */}
         {premove && !isReviewMode && (
           <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-20">
